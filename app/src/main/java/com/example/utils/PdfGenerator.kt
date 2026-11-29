@@ -20,6 +20,8 @@ import com.example.data.local.SaleEntity
 import com.example.data.local.SaleType
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 object PdfGenerator {
@@ -30,124 +32,178 @@ object PdfGenerator {
     fun generateSaleInvoicePdf(
         context: Context,
         sale: SaleEntity,
-        customer: CustomerEntity?
+        customer: CustomerEntity?,
+        installmentCount: Int = 3
     ): Uri {
         val doc = PdfDocument()
         val pageInfo = PdfDocument.PageInfo.Builder(A4_WIDTH, A4_HEIGHT, 1).create()
         val page = doc.startPage(pageInfo)
         val canvas: Canvas = page.canvas
 
-        val headerBgPaint = Paint().apply { color = Color.parseColor("#0B3D2E") }
-        val goldPaint = Paint().apply {
+        // Palette & Paints
+        val emeraldBgPaint = Paint().apply { color = Color.parseColor("#0B3D2E") }
+        val goldTitlePaint = Paint().apply {
             color = Color.parseColor("#D4AF37")
-            textSize = 22f
+            textSize = 20f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             isAntiAlias = true
         }
         val whiteSubtitlePaint = Paint().apply {
             color = Color.WHITE
-            textSize = 10.5f
+            textSize = 10f
             isAntiAlias = true
         }
-        val titlePaint = Paint().apply {
+        val whiteSloganPaint = Paint().apply {
+            color = Color.parseColor("#D4AF37")
+            textSize = 10.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD_ITALIC)
+            isAntiAlias = true
+        }
+        val sectionTitlePaint = Paint().apply {
             color = Color.parseColor("#0B3D2E")
-            textSize = 14f
+            textSize = 13f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             isAntiAlias = true
         }
         val bodyPaint = Paint().apply {
             color = Color.parseColor("#1E293B")
-            textSize = 11.5f
+            textSize = 10.5f
             isAntiAlias = true
         }
         val boldBodyPaint = Paint().apply {
             color = Color.parseColor("#0F172A")
-            textSize = 12.5f
+            textSize = 11f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             isAntiAlias = true
         }
         val linePaint = Paint().apply {
             color = Color.parseColor("#CBD5E1")
-            strokeWidth = 1.5f
+            strokeWidth = 1f
         }
-        val boxStrokePaint = Paint().apply {
-            color = Color.parseColor("#0B3D2E")
+        val tableHeaderPaint = Paint().apply {
+            color = Color.parseColor("#F1F5F9")
+            style = Paint.Style.FILL
+        }
+        val tableBorderPaint = Paint().apply {
+            color = Color.parseColor("#94A3B8")
             style = Paint.Style.STROKE
-            strokeWidth = 1.5f
+            strokeWidth = 1f
         }
 
-        // Top Brand Banner with KASA NOVA Logo
-        canvas.drawRect(0f, 0f, A4_WIDTH.toFloat(), 124f, headerBgPaint)
+        // 1. Header (Banner: Logo + KASA NOVA + Slogan + Contact)
+        canvas.drawRect(0f, 0f, A4_WIDTH.toFloat(), 120f, emeraldBgPaint)
         runCatching {
             val logoBitmap = BitmapFactory.decodeResource(context.resources, R.drawable.img_kasa_nova_icon)
             if (logoBitmap != null) {
-                val dest = RectF(32f, 22f, 108f, 98f)
+                val dest = RectF(30f, 18f, 102f, 90f)
                 canvas.drawBitmap(logoBitmap, null, dest, null)
                 logoBitmap.recycle()
             }
         }
-        canvas.drawText("KASA NOVA · HAMADA GROUP", 126f, 46f, goldPaint)
-        canvas.drawText("Kolwezi, Lualaba · DRC | Africa/Lubumbashi", 126f, 68f, whiteSubtitlePaint)
-        canvas.drawText("WhatsApp: +243 992 120 772 / +243 970 903 085", 126f, 86f, whiteSubtitlePaint)
-        canvas.drawText("Facture / Reçu Officiel #KN-${sale.id}", 126f, 105f, whiteSubtitlePaint)
+        canvas.drawText("KASA NOVA (Électroménager & Maison)", 116f, 40f, goldTitlePaint)
+        canvas.drawText("« Votre maison, notre priorité ! »", 116f, 58f, whiteSloganPaint)
+        canvas.drawText("Électroménager, Équipements Maison & Énergie Solaire", 116f, 74f, whiteSubtitlePaint)
+        canvas.drawText("Facture N° : KN-${sale.id}  ·  Date : ${formatDate(sale.createdAt)}", 116f, 92f, whiteSubtitlePaint)
 
-        // Date & Payment Mode
-        var y = 158f
-        canvas.drawText("Date (Kolwezi): ${TimeUtils.formatDateTime(sale.createdAt)}", 40f, y, bodyPaint)
-        canvas.drawText("Type: ${sale.type}  |  Devise: ${sale.currency}", 335f, y, boldBodyPaint)
-        if (sale.type == SaleType.INSTALLMENT && sale.dueDate > 0L) {
-            y += 18f
-            canvas.drawText("Échéance / Due: ${TimeUtils.formatDateOnly(sale.dueDate)}", 40f, y, boldBodyPaint)
+        var y = 145f
+
+        // 2. Client Information
+        canvas.drawText("INFORMATIONS CLIENT", 35f, y, sectionTitlePaint)
+        y += 18f
+        canvas.drawText("Nom : ${customer?.name ?: sale.customerName}", 35f, y, boldBodyPaint)
+        canvas.drawText("Téléphone : ${customer?.phone ?: "-"}", 320f, y, bodyPaint)
+        y += 16f
+        canvas.drawText("Adresse : ${customer?.address ?: "Kolwezi, Lualaba"}", 35f, y, bodyPaint)
+        canvas.drawText("Source Marketing : ${sale.customerSource}", 320f, y, bodyPaint)
+
+        y += 16f
+        canvas.drawLine(35f, y, 560f, y, linePaint)
+
+        // 3. Détails de la Commande (Table: Quantité, Désignation, Prix Unitaire, Montant Total)
+        y += 24f
+        canvas.drawText("DÉTAILS DE LA COMMANDE", 35f, y, sectionTitlePaint)
+        y += 14f
+
+        val tableLeft = 35f
+        val tableRight = 560f
+        val colQty = 85f
+        val colName = 340f
+        val colUnit = 450f
+
+        // Table Header
+        canvas.drawRect(tableLeft, y, tableRight, y + 24f, tableHeaderPaint)
+        canvas.drawRect(tableLeft, y, tableRight, y + 24f, tableBorderPaint)
+        canvas.drawText("Qté", tableLeft + 8f, y + 16f, boldBodyPaint)
+        canvas.drawText("Désignation", colQty + 8f, y + 16f, boldBodyPaint)
+        canvas.drawText("Prix Unitaire", colName + 8f, y + 16f, boldBodyPaint)
+        canvas.drawText("Montant Total", colUnit + 8f, y + 16f, boldBodyPaint)
+
+        // Table Row
+        y += 24f
+        val rowHeight = 26f
+        canvas.drawRect(tableLeft, y, tableRight, y + rowHeight, tableBorderPaint)
+        canvas.drawText("${sale.quantity}", tableLeft + 12f, y + 17f, bodyPaint)
+        canvas.drawText(sale.productName, colQty + 8f, y + 17f, boldBodyPaint)
+        val unitPrice = if (sale.quantity > 0) sale.totalPrice / sale.quantity else sale.totalPrice
+        canvas.drawText(formatMoney(unitPrice, sale.currency), colName + 8f, y + 17f, bodyPaint)
+        canvas.drawText(formatMoney(sale.totalPrice, sale.currency), colUnit + 8f, y + 17f, boldBodyPaint)
+
+        // Totals & Mode de Paiement Block
+        y += rowHeight + 16f
+        val isInstallment = sale.type == SaleType.INSTALLMENT
+        val modePaiementText = if (isInstallment) "Plan de Versement (PAYGO / التقسيط)" else "Comptant (Cash / كاش)"
+        canvas.drawText("Mode de Paiement : $modePaiementText", 35f, y, boldBodyPaint)
+        canvas.drawText("Total Facturé : ${formatMoney(sale.totalPrice, sale.currency)}", 350f, y, boldBodyPaint)
+
+        y += 16f
+        canvas.drawText("Montant Payé (Acompte) : ${formatMoney(sale.paidAmount, sale.currency)}", 350f, y, bodyPaint)
+        y += 16f
+        canvas.drawText("Reste à Payer : ${formatMoney(sale.remainingAmount, sale.currency)}", 350f, y, boldBodyPaint)
+
+        y += 18f
+        canvas.drawLine(35f, y, 560f, y, linePaint)
+
+        // 4. SUIVI DES VERSEMENTS (If Plan de Versement)
+        if (isInstallment && sale.remainingAmount > 0.0) {
+            y += 24f
+            canvas.drawText("SUIVI DES VERSEMENTS (ÉCHÉANCIER)", 35f, y, sectionTitlePaint)
+            y += 14f
+
+            val vColNo = tableLeft + 60f
+            val vColDate = tableLeft + 200f
+            val vColAmount = tableLeft + 350f
+
+            // Table Header
+            canvas.drawRect(tableLeft, y, tableRight, y + 22f, tableHeaderPaint)
+            canvas.drawRect(tableLeft, y, tableRight, y + 22f, tableBorderPaint)
+            canvas.drawText("Versement", tableLeft + 8f, y + 15f, boldBodyPaint)
+            canvas.drawText("Date Prévue", vColNo + 8f, y + 15f, boldBodyPaint)
+            canvas.drawText("Montant (${sale.currency})", vColDate + 8f, y + 15f, boldBodyPaint)
+            canvas.drawText("Signature / Validation", vColAmount + 8f, y + 15f, boldBodyPaint)
+
+            val months = installmentCount.coerceIn(1, 12)
+            val monthlyAmount = sale.remainingAmount / months
+            val startMillis = if (sale.createdAt > 0) sale.createdAt else System.currentTimeMillis()
+
+            for (i in 1..months) {
+                y += 22f
+                val dueMillis = startMillis + (i.toLong() * 30L * 24L * 3600L * 1000L)
+                canvas.drawRect(tableLeft, y, tableRight, y + 22f, tableBorderPaint)
+                canvas.drawText("N° $i / $months", tableLeft + 8f, y + 15f, bodyPaint)
+                canvas.drawText(formatDate(dueMillis), vColNo + 8f, y + 15f, bodyPaint)
+                canvas.drawText(formatMoney(monthlyAmount, sale.currency), vColDate + 8f, y + 15f, boldBodyPaint)
+                canvas.drawText("[ _____________________ ]", vColAmount + 8f, y + 15f, bodyPaint)
+            }
         }
 
-        y += 20f
-        canvas.drawLine(40f, y, 555f, y, linePaint)
+        // 5. Signature & QR Code Verification
+        y += 28f
+        canvas.drawText("SIGNATURE CLIENT", 35f, y, sectionTitlePaint)
+        canvas.drawText("AUTHENTIFICATION QR", 360f, y, sectionTitlePaint)
 
-        // Customer Block
-        y += 26f
-        canvas.drawText("CLIENT / CUSTOMER", 40f, y, titlePaint)
-        y += 20f
-        canvas.drawText("Nom: ${customer?.name ?: sale.customerName}", 40f, y, boldBodyPaint)
-        y += 18f
-        canvas.drawText("Téléphone: ${customer?.phone ?: "-"}   |   Source: ${sale.customerSource}", 40f, y, bodyPaint)
-        y += 18f
-        canvas.drawText(
-            "Adresse: ${customer?.address ?: "Kolwezi"}   |   Points fidélité: ${customer?.loyaltyPoints ?: 0}",
-            40f,
-            y,
-            bodyPaint
-        )
-
-        y += 22f
-        canvas.drawLine(40f, y, 555f, y, linePaint)
-
-        // Line Item Block
-        y += 26f
-        canvas.drawText("DÉTAILS DE LA TRANSACTION (${sale.currency})", 40f, y, titlePaint)
-        y += 22f
-        canvas.drawText("Article: ${sale.productName}", 40f, y, boldBodyPaint)
-        y += 18f
-        canvas.drawText("Quantité: ${sale.quantity}", 40f, y, bodyPaint)
-        if (sale.isGiveawayEntry) {
-            canvas.drawText("Tombola / Giveaway: INSCRIT (Oui)", 300f, y, boldBodyPaint)
-        }
-        y += 24f
-        canvas.drawText("Total Facturé: ${formatMoney(sale.totalPrice, sale.currency)}", 40f, y, boldBodyPaint)
-        y += 20f
-        canvas.drawText("Montant Payé: ${formatMoney(sale.paidAmount, sale.currency)}", 40f, y, bodyPaint)
-        y += 20f
-        canvas.drawText("Reste à Payer: ${formatMoney(sale.remainingAmount, sale.currency)}", 40f, y, boldBodyPaint)
-
-        y += 24f
-        canvas.drawLine(40f, y, 555f, y, linePaint)
-
-        // Digital Signature Box (if available)
-        y += 22f
-        canvas.drawText("SIGNATURE CLIENT", 40f, y, titlePaint)
-        canvas.drawText("VÉRIFICATION QR", 355f, y, titlePaint)
-
-        val sigRect = Rect(40, (y + 12).toInt(), 290, (y + 132).toInt())
-        canvas.drawRect(sigRect, boxStrokePaint)
+        y += 10f
+        val sigRect = Rect(35, y.toInt(), 260, (y + 80).toInt())
+        canvas.drawRect(sigRect, tableBorderPaint)
         val sigFile = sale.signaturePath.takeIf { it.isNotBlank() }?.let { File(it) }
         if (sigFile != null && sigFile.exists()) {
             val sigBmp = BitmapFactory.decodeFile(sigFile.absolutePath)
@@ -156,22 +212,25 @@ object PdfGenerator {
                 sigBmp.recycle()
             }
         } else {
-            canvas.drawText("Aucune signature enregistrée", 68f, y + 76f, bodyPaint)
+            canvas.drawText("Bon pour accord et réception", 50f, y + 45f, bodyPaint)
         }
 
-        // QR Verification Code
-        val qrContent = "KASA-NOVA|SALE:${sale.id}|CUR:${sale.currency}|TOT:${sale.totalPrice}|PAID:${sale.paidAmount}|REM:${sale.remainingAmount}|GW:${sale.isGiveawayEntry}|TS:${sale.createdAt}"
-        val qrBitmap = createQrBitmap(qrContent, 140)
-        canvas.drawBitmap(qrBitmap, 355f, y + 10f, null)
+        // QR Code
+        val qrContent = "KASA-NOVA|FAC:${sale.id}|CLI:${sale.customerName}|TOT:${sale.totalPrice}|REM:${sale.remainingAmount}|TEL:+243891733969"
+        val qrBitmap = createQrBitmap(qrContent, 80)
+        canvas.drawBitmap(qrBitmap, 360f, y, null)
 
-        val footerY = y + 165f
-        canvas.drawText("Livre ${sale.currency} strictement isolé — Aucune conversion auto.", 40f, footerY, bodyPaint)
-        canvas.drawText("Service Client WhatsApp : +243 992 120 772 · HAMADA GROUP Kolwezi", 40f, footerY + 18f, bodyPaint)
+        // 6. Footer (WhatsApp + Address + Legal Notice)
+        val footerY = A4_HEIGHT - 65f
+        canvas.drawLine(35f, footerY - 10f, 560f, footerY - 10f, linePaint)
+        canvas.drawText("WhatsApp : +243 891 733 969   ·   Adresse : Kolwezi, Lualaba - RDC", 35f, footerY + 8f, boldBodyPaint)
+        canvas.drawText("KASA NOVA OS · Systèmes Électroménagers & Énergie Solaire · Merci pour votre confiance !", 35f, footerY + 24f, bodyPaint)
+        canvas.drawText("Livre USD et CDF strictement séparés. Document tenant lieu de preuve d'achat légale.", 35f, footerY + 38f, whiteSubtitlePaint.apply { color = Color.GRAY })
 
         doc.finishPage(page)
 
         val dir = File(context.cacheDir, "invoices").apply { mkdirs() }
-        val file = File(dir, "kasa_nova_invoice_${sale.id}.pdf")
+        val file = File(dir, "facture_kasa_nova_${sale.id}.pdf")
         FileOutputStream(file).use { out ->
             doc.writeTo(out)
         }
@@ -184,7 +243,30 @@ object PdfGenerator {
         )
     }
 
-    fun buildSharePdfIntent(uri: Uri, title: String = "KASA NOVA Invoice"): Intent {
+    fun buildSharePdfIntent(context: Context, uri: Uri, title: String = "Facture KASA NOVA"): Intent {
+        val whatsappIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            putExtra(Intent.EXTRA_TEXT, "Bonjour, voici votre facture officielle KASA NOVA. Merci pour votre fidélité !")
+            setPackage("com.whatsapp")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return if (whatsappIntent.resolveActivity(context.packageManager) != null) {
+            whatsappIntent
+        } else {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/pdf"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                putExtra(Intent.EXTRA_TEXT, "Voici votre facture officielle KASA NOVA.")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            Intent.createChooser(sendIntent, title)
+        }
+    }
+
+    fun buildSharePdfIntent(uri: Uri, title: String = "Facture KASA NOVA"): Intent {
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = "application/pdf"
             putExtra(Intent.EXTRA_STREAM, uri)
@@ -192,6 +274,12 @@ object PdfGenerator {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         return Intent.createChooser(sendIntent, title)
+    }
+
+    private fun formatDate(millis: Long): String {
+        val d = if (millis > 0) Date(millis) else Date()
+        val sdf = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.FRANCE)
+        return sdf.format(d)
     }
 
     private fun createQrBitmap(text: String, sizePx: Int): Bitmap {
@@ -202,7 +290,7 @@ object PdfGenerator {
         val borderPaint = Paint().apply {
             color = Color.BLACK
             style = Paint.Style.STROKE
-            strokeWidth = 2f
+            strokeWidth = 1.5f
         }
         val fillPaint = Paint().apply {
             color = Color.BLACK

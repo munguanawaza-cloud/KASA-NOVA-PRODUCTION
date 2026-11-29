@@ -20,12 +20,6 @@ android {
     versionCode = 1
     versionName = "1.0"
 
-    val mapsApiKey = project.findProperty("MAPS_API_KEY") as? String
-        ?: System.getenv("MAPS_API_KEY")
-        ?: ""
-    manifestPlaceholders["MAPS_API_KEY"] = mapsApiKey
-    buildConfigField("String", "MAPS_API_KEY", "\"$mapsApiKey\"")
-
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -72,7 +66,6 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
-  ignoreList.add("MAPS_API_KEY")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

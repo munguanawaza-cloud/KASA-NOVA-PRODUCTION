@@ -131,7 +131,9 @@ class KasaOfflineRepository(
         paidAmountInput: Double,
         dueDateMillis: Long = TimeUtils.defaultDueDateMillis(),
         signaturePath: String = "",
-        isGiveawayEntry: Boolean = false
+        isGiveawayEntry: Boolean = false,
+        installmentMonths: Int = 3,
+        marketingSource: String = customer.source
     ): Result<SaleEntity> {
         return try {
             require(quantity > 0) { "Quantity must be positive" }
@@ -165,7 +167,7 @@ class KasaOfflineRepository(
                 productId = product.id,
                 customerName = customer.name,
                 productName = product.name,
-                customerSource = customer.source,
+                customerSource = marketingSource.ifBlank { customer.source },
                 type = saleType,
                 quantity = quantity,
                 totalPrice = totalPrice,
@@ -189,6 +191,29 @@ class KasaOfflineRepository(
                 loyaltyPointsAwarded = loyaltyAward,
                 dayKey = dayKey
             )
+
+            // Generate installment records if Plan de Versement with remaining balance
+            if (saleType == SaleType.INSTALLMENT && remainingAmount > 0.0) {
+                val months = installmentMonths.coerceIn(1, 24)
+                val monthlyAmount = remainingAmount / months
+                val installments = (1..months).map { idx ->
+                    com.example.data.local.InstallmentEntity(
+                        saleId = insertedId,
+                        installmentNumber = idx,
+                        dueDate = now + (idx.toLong() * 30L * 24L * 3600L * 1000L),
+                        amount = monthlyAmount,
+                        currency = currency,
+                        isPaid = false,
+                        notes = "Versement #$idx / $months",
+                        isSynced = false
+                    )
+                }
+                localDb.installmentDao().insertAll(installments)
+            }
+
+            // Enqueue cloud sync if online
+            com.example.data.sync.SyncWorker.enqueueSync(syncManager.context)
+
             Result.success(sale.copy(id = insertedId))
         } catch (e: Exception) {
             Result.failure(e)

@@ -18,9 +18,10 @@ import java.security.SecureRandom
         SaleEntity::class,
         PaymentEntity::class,
         ExpenseEntity::class,
-        ChatEntity::class
+        ChatEntity::class,
+        InstallmentEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class KasaDatabase : RoomDatabase() {
@@ -30,6 +31,7 @@ abstract class KasaDatabase : RoomDatabase() {
     abstract fun paymentDao(): PaymentDao
     abstract fun expenseDao(): ExpenseDao
     abstract fun chatDao(): ChatDao
+    abstract fun installmentDao(): InstallmentDao
 
     companion object {
         private const val DB_NAME = "kasa_nova_offline.db"
@@ -60,7 +62,7 @@ abstract class KasaDatabase : RoomDatabase() {
             ).fallbackToDestructiveMigration(dropAllTables = true)
 
             if (isSqlCipherAvailable) {
-                val (passphraseBytes, passphraseHex) = getOrCreatePassphrase(context)
+                val (passphraseBytes, passphraseHex) = com.example.core.DbSafety.getOrCreateDeviceEncryptionKey(context)
                 migrateExistingPlainDbIfNeeded(context, passphraseHex)
                 val openHelperFactory = SupportFactory(passphraseBytes)
                 builder.openHelperFactory(openHelperFactory)
@@ -70,18 +72,7 @@ abstract class KasaDatabase : RoomDatabase() {
         }
 
         private fun getOrCreatePassphrase(context: Context): Pair<ByteArray, String> {
-            val prefs = KasaPreferences.get(context)
-            val existingHex = prefs.getString(PREF_KEY_PASSPHRASE, null)
-            if (existingHex != null && existingHex.length == 64) {
-                val bytes = existingHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-                return Pair(bytes, existingHex)
-            }
-
-            val randomBytes = ByteArray(32)
-            SecureRandom().nextBytes(randomBytes)
-            val hexString = randomBytes.joinToString("") { "%02x".format(it) }
-            prefs.edit().putString(PREF_KEY_PASSPHRASE, hexString).commit()
-            return Pair(randomBytes, hexString)
+            return com.example.core.DbSafety.getOrCreateDeviceEncryptionKey(context)
         }
 
         private fun migrateExistingPlainDbIfNeeded(context: Context, passphraseHex: String) {

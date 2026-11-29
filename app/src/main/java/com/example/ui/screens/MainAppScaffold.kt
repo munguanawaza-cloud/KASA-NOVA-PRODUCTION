@@ -559,14 +559,14 @@ private fun SyncModeIndicatorPill(
     label: String
 ) {
     val activeAccent = if (isCloudSynced) {
-        if (isDarkTheme) UsdEmerald else UsdEmeraldDark
+        UsdEmerald
     } else {
-        if (isDarkTheme) PromiseAmber else Color(0xFF92400E)
+        OverdueCrimson
     }
     val targetBg = if (isCloudSynced) {
         UsdEmerald.copy(alpha = if (isDarkTheme) 0.16f else 0.14f)
     } else {
-        PromiseAmber.copy(alpha = if (isDarkTheme) 0.16f else 0.14f)
+        OverdueCrimson.copy(alpha = if (isDarkTheme) 0.16f else 0.14f)
     }
     val animatedBg by animateColorAsState(
         targetValue = targetBg,
@@ -574,7 +574,7 @@ private fun SyncModeIndicatorPill(
         label = "sync_mode_bg"
     )
     val animatedBorder by animateColorAsState(
-        targetValue = activeAccent.copy(alpha = 0.45f),
+        targetValue = activeAccent.copy(alpha = 0.55f),
         animationSpec = tween(durationMillis = 240),
         label = "sync_mode_border"
     )
@@ -591,22 +591,16 @@ private fun SyncModeIndicatorPill(
         ) {
             if (isSyncing) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(11.dp),
+                    modifier = Modifier.size(12.dp),
                     strokeWidth = 1.5.dp,
                     color = activeAccent
                 )
             } else {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(activeAccent)
-                )
                 Icon(
                     imageVector = if (isCloudSynced) Icons.Filled.CloudDone else Icons.Filled.CloudOff,
-                    contentDescription = null,
+                    contentDescription = if (isCloudSynced) "Online Sync" else "Offline Local",
                     tint = activeAccent,
-                    modifier = Modifier.size(12.dp)
+                    modifier = Modifier.size(14.dp)
                 )
             }
             Text(

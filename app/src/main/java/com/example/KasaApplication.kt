@@ -8,6 +8,7 @@ class KasaApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashReporter.init(this)
+        com.example.data.sync.SyncWorker.init(this)
         val crashFile = File(filesDir, "crash.txt")
         val currentHandler = Thread.getDefaultUncaughtExceptionHandler()
         if (currentHandler !is CrashApplicationHandler) {

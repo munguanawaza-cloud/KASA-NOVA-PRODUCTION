@@ -185,3 +185,33 @@ interface ChatDao {
     @Query("UPDATE chat_messages SET is_synced = 1 WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<Long>)
 }
+
+@Dao
+interface InstallmentDao {
+    @Query("SELECT * FROM installments WHERE sale_id = :saleId ORDER BY installment_number ASC")
+    fun observeBySaleId(saleId: Long): Flow<List<InstallmentEntity>>
+
+    @Query("SELECT * FROM installments WHERE sale_id = :saleId ORDER BY installment_number ASC")
+    suspend fun getBySaleId(saleId: Long): List<InstallmentEntity>
+
+    @Query("SELECT * FROM installments WHERE is_paid = 0 ORDER BY due_date ASC")
+    fun observePending(): Flow<List<InstallmentEntity>>
+
+    @Query("SELECT * FROM installments WHERE is_synced = 0")
+    suspend fun getUnsynced(): List<InstallmentEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(installment: InstallmentEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(installments: List<InstallmentEntity>)
+
+    @Update
+    suspend fun update(installment: InstallmentEntity)
+
+    @Query("UPDATE installments SET is_paid = 1, paid_at = :paidAt, notes = :note WHERE id = :id")
+    suspend fun markPaid(id: Long, paidAt: Long, note: String = "")
+
+    @Query("UPDATE installments SET is_synced = 1 WHERE id IN (:ids)")
+    suspend fun markSynced(ids: List<Long>)
+}

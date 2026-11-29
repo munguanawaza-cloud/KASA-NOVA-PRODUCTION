@@ -5,4 +5,6 @@
     <cache-path name="db_exports_cache" path="exports/" />
     <files-path name="db_exports_files" path="exports/" />
     <cache-path name="images" path="images/" />
+    <cache-path name="contacts_cache" path="contacts/" />
+    <files-path name="contacts_files" path="contacts/" />
 </paths>

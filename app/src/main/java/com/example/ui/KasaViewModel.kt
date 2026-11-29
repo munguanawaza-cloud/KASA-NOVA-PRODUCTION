@@ -472,6 +472,8 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
         dueDaysAhead: Int,
         signaturePath: String,
         isGiveawayEntry: Boolean,
+        installmentMonths: Int = 3,
+        marketingSource: String = "",
         onSuccess: (SaleEntity) -> Unit,
         onError: (String) -> Unit
     ) {
@@ -492,7 +494,9 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                         paidAmountInput = paidAmountInput,
                         dueDateMillis = dueMillis,
                         signaturePath = signaturePath,
-                        isGiveawayEntry = isGiveawayEntry
+                        isGiveawayEntry = isGiveawayEntry,
+                        installmentMonths = installmentMonths,
+                        marketingSource = marketingSource.ifBlank { customer.source }
                     )
                 }
                 result.fold(
@@ -511,6 +515,36 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                 onError(e.localizedMessage ?: "Sale blocked")
             }
         }
+    }
+
+    fun createSale(
+        customer: CustomerEntity,
+        product: ProductEntity,
+        quantity: Int,
+        saleType: String,
+        currency: String,
+        paidAmountInput: Double,
+        dueDaysAhead: Int,
+        signaturePath: String,
+        isGiveawayEntry: Boolean,
+        onSuccess: (SaleEntity) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        createSale(
+            customer = customer,
+            product = product,
+            quantity = quantity,
+            saleType = saleType,
+            currency = currency,
+            paidAmountInput = paidAmountInput,
+            dueDaysAhead = dueDaysAhead,
+            signaturePath = signaturePath,
+            isGiveawayEntry = isGiveawayEntry,
+            installmentMonths = 3,
+            marketingSource = customer.source,
+            onSuccess = onSuccess,
+            onError = onError
+        )
     }
 
     fun recordScannedSales(

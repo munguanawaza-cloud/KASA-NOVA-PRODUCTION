@@ -156,9 +156,7 @@ abstract class AppDatabase : RoomDatabase() {
                 ).fallbackToDestructiveMigration(dropAllTables = true)
 
                 if (isSqlCipherAvailable) {
-                    val prefs = com.example.core.KasaPreferences.get(context)
-                    val hex = prefs.getString("kasa_sqlcipher_passphrase_hex", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")!!
-                    val bytes = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+                    val bytes = com.example.core.DbSafety.getPassphraseBytes(context)
                     val factory = net.sqlcipher.database.SupportFactory(bytes)
                     builder.openHelperFactory(factory)
                 }

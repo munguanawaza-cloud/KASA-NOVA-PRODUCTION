@@ -71,7 +71,7 @@ data class ChatMessageRecord(
 )
 
 class FirebaseSyncManager(
-    private val context: Context,
+    val context: Context,
     private val localDb: KasaDatabase
 ) {
     private fun getAuthOrNull(): FirebaseAuth? = runCatching {
@@ -87,7 +87,12 @@ class FirebaseSyncManager(
         if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
         }
-        FirebaseFirestore.getInstance()
+        val firestore = FirebaseFirestore.getInstance()
+        val settings = com.google.firebase.firestore.FirebaseFirestoreSettings.Builder()
+            .setPersistenceEnabled(true)
+            .build()
+        firestore.firestoreSettings = settings
+        firestore
     }.onFailure { err ->
         CrashReporter.logBreadcrumb(TAG, "FirebaseFirestore unavailable: ${err.message}")
     }.getOrNull()

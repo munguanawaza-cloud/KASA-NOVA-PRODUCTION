@@ -18,9 +18,11 @@ object CustomerSource {
     const val FACEBOOK = "Facebook"
     const val TIKTOK = "TikTok"
     const val WHATSAPP = "WhatsApp"
+    const val DIRECT = "Direct"
     const val REFERRAL = "Referral"
 
-    val ALL = listOf(FACEBOOK, TIKTOK, WHATSAPP, REFERRAL)
+    val ALL = listOf(FACEBOOK, TIKTOK, WHATSAPP, DIRECT, REFERRAL)
+    val MARKETING_SOURCES = listOf(FACEBOOK, TIKTOK, WHATSAPP, DIRECT)
 }
 
 object CustomerStatus {
@@ -32,8 +34,9 @@ object ProductCategory {
     const val CUISINE = "Cuisine"
     const val BEAUTE = "Beauté"
     const val MAISON = "Maison"
+    const val SOLAIRE = "Énergie Solaire"
 
-    val ALL = listOf(CUISINE, BEAUTE, MAISON)
+    val ALL = listOf(CUISINE, BEAUTE, MAISON, SOLAIRE)
 }
 
 @Entity(tableName = "customers")
@@ -126,5 +129,30 @@ data class ChatEntity(
     @ColumnInfo(name = "sender_name") val senderName: String,
     val text: String,
     @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "is_synced") val isSynced: Boolean = false
+)
+
+@Entity(
+    tableName = "installments",
+    foreignKeys = [
+        androidx.room.ForeignKey(
+            entity = SaleEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["sale_id"],
+            onDelete = androidx.room.ForeignKey.CASCADE
+        )
+    ],
+    indices = [androidx.room.Index("sale_id")]
+)
+data class InstallmentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    @ColumnInfo(name = "sale_id") val saleId: Long,
+    @ColumnInfo(name = "installment_number") val installmentNumber: Int,
+    @ColumnInfo(name = "due_date") val dueDate: Long,
+    val amount: Double,
+    val currency: String = CurrencyCode.USD,
+    @ColumnInfo(name = "is_paid") val isPaid: Boolean = false,
+    @ColumnInfo(name = "paid_at") val paidAt: Long? = null,
+    @ColumnInfo(name = "notes") val notes: String = "",
     @ColumnInfo(name = "is_synced") val isSynced: Boolean = false
 )
