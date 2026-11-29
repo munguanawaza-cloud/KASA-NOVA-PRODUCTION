@@ -129,7 +129,8 @@ fun InventoryScreen(
                     "ALL" to strings.categoryAll,
                     ProductCategory.CUISINE to strings.categoryCuisine,
                     ProductCategory.BEAUTE to strings.categoryBeaute,
-                    ProductCategory.MAISON to strings.categoryMaison
+                    ProductCategory.MAISON to strings.categoryMaison,
+                    ProductCategory.SOLAIRE to ProductCategory.SOLAIRE
                 )
                 chips.forEach { (key, label) ->
                     FilterChip(

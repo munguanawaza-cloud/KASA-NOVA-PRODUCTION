@@ -370,8 +370,6 @@ private fun AddCustomerDialog(
     var name by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("+243 ") }
     var address by remember { mutableStateOf("Kolwezi") }
-    var latText by remember { mutableStateOf(TimeUtils.GOLF_ISTM_LAT.toString()) }
-    var lngText by remember { mutableStateOf(TimeUtils.GOLF_ISTM_LNG.toString()) }
     var source by remember { mutableStateOf(CustomerSource.WHATSAPP) }
 
     AlertDialog(
@@ -407,29 +405,13 @@ private fun AddCustomerDialog(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    CustomerSource.ALL.forEach { src ->
+                    CustomerSource.MARKETING_SOURCES.forEach { src ->
                         FilterChip(
                             selected = source == src,
                             onClick = { source = src },
                             label = { Text(src) }
                         )
                     }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = latText,
-                        onValueChange = { latText = it },
-                        label = { Text("GPS Lat") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = lngText,
-                        onValueChange = { lngText = it },
-                        label = { Text("GPS Lng") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
                 }
             }
         },
@@ -441,8 +423,8 @@ private fun AddCustomerDialog(
                             name,
                             phone,
                             address,
-                            latText.toDoubleOrNull() ?: TimeUtils.GOLF_ISTM_LAT,
-                            lngText.toDoubleOrNull() ?: TimeUtils.GOLF_ISTM_LNG,
+                            0.0,
+                            0.0,
                             source
                         )
                     }

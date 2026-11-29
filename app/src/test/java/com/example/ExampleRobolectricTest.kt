@@ -125,6 +125,7 @@ class ExampleRobolectricTest {
     composeRule.onNodeWithTag("top_back_button").performClick()
     composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("tile_ai"))
     composeRule.onNodeWithTag("tile_ai").performClick()
+    composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("ai_analyze_today_button"))
     composeRule.onNodeWithTag("ai_analyze_today_button").assertIsDisplayed()
     composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("ai_empty_state_card"))
     composeRule.onNodeWithTag("ai_empty_state_card").assertIsDisplayed()
@@ -410,5 +411,138 @@ class ExampleRobolectricTest {
     vm.batchRemove(vm.selectedIds)
     assertEquals(2, (vm.ui as ScanUi.Review).lines.size)
     assertFalse((vm.ui as ScanUi.Review).lines.any { it.id == line3.id })
+  }
+
+  @Test
+  fun `dbSafety generates 256-bit key and installment sales create Room schedule rows`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val (bytes, hex) = com.example.core.DbSafety.getOrCreateDeviceEncryptionKey(context)
+    assertEquals(32, bytes.size)
+    assertEquals(64, hex.length)
+
+    val db = KasaDatabase.getInstance(context)
+    val repo = KasaOfflineRepository(db, FirebaseSyncManager(context, db))
+
+    val custId = repo.saveCustomer(
+      CustomerEntity(
+        name = "Client Solaire Kolwezi",
+        phone = "+243891733969",
+        address = "Joli Site",
+        source = CustomerSource.FACEBOOK
+      )
+    )
+    val prodId = repo.saveProduct(
+      ProductEntity(
+        name = "Kit Solaire 300W",
+        category = ProductCategory.SOLAIRE,
+        costUsd = 100.0,
+        costCdf = 280000.0,
+        priceUsd = 200.0,
+        priceCdf = 560000.0,
+        stockQuantity = 10
+      )
+    )
+
+    val customer = db.customerDao().getById(custId)!!
+    val product = db.productDao().getById(prodId)!!
+    val saleResult = repo.createSale(
+      customer = customer,
+      product = product,
+      quantity = 1,
+      saleType = SaleType.INSTALLMENT,
+      currency = CurrencyCode.USD,
+      paidAmountInput = 50.0,
+      installmentMonths = 3,
+      marketingSource = CustomerSource.TIKTOK
+    )
+    assertTrue(saleResult.isSuccess)
+    val created = saleResult.getOrThrow()
+    assertEquals(CustomerSource.TIKTOK, created.customerSource)
+    assertEquals(150.0, created.remainingAmount, 0.01)
+
+    val schedule = db.installmentDao().getBySaleId(created.id)
+    assertEquals(3, schedule.size)
+    assertEquals(50.0, schedule[0].amount, 0.01)
+    assertEquals(1, schedule[0].installmentNumber)
+    assertEquals(3, schedule[2].installmentNumber)
+    assertFalse(schedule[0].isPaid)
+  }
+
+  @Test
+  fun `newSale plan de versement and owner digital business card UI render cleanly`() {
+    // Verify Digital Business Card & Marketing links on Dashboard
+    composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("open_business_card_button"))
+    composeRule.onNodeWithTag("open_business_card_button").performClick()
+    composeRule.onNodeWithTag("digital_business_card_content").assertIsDisplayed()
+    composeRule.onNodeWithTag("share_vcard_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("open_whatsapp_button").assertIsDisplayed()
+    composeRule.onNode(androidx.compose.ui.test.hasText("Fermer")).performClick()
+    composeRule.waitForIdle()
+
+    composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("open_facebook_page_button"))
+    composeRule.onNodeWithTag("open_facebook_page_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("open_tiktok_page_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("open_whatsapp_page_button").assertIsDisplayed()
+
+    // Verify New Sale Plan de Versement & Marketing Source UI
+    composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("tile_new_sale"))
+    composeRule.onNodeWithTag("tile_new_sale").performClick()
+    composeRule.onNodeWithTag("sale_marketing_source_dropdown").assertIsDisplayed().performClick()
+    composeRule.onNodeWithTag("sale_marketing_source_dropdown_item_1").performClick()
+    composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sale_type_cash_radio"))
+    composeRule.onNodeWithTag("sale_type_cash_radio").assertIsDisplayed()
+    composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sale_type_installment_radio"))
+    composeRule.onNodeWithTag("sale_type_installment_radio").performClick()
+    composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("initial_paid_input"))
+    composeRule.onNodeWithTag("initial_paid_input").assertIsDisplayed()
+    composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("installment_months_input"))
+    composeRule.onNodeWithTag("installment_months_input").assertIsDisplayed()
+  }
+
+  @Test
+  fun `kasaDao getAllUnsyncedData returns pending sales and markAsSynced clears them`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val db = KasaDatabase.getInstance(context)
+    val repo = KasaOfflineRepository(db, FirebaseSyncManager(context, db))
+
+    val custId = repo.saveCustomer(
+      CustomerEntity(
+        name = "Sync Client",
+        phone = "+243891733969",
+        address = "Kolwezi",
+        source = CustomerSource.WHATSAPP
+      )
+    )
+    val prodId = repo.saveProduct(
+      ProductEntity(
+        name = "Panneau Solaire 150W",
+        category = ProductCategory.SOLAIRE,
+        costUsd = 60.0,
+        costCdf = 168000.0,
+        priceUsd = 110.0,
+        priceCdf = 308000.0,
+        stockQuantity = 10
+      )
+    )
+
+    val customer = db.customerDao().getById(custId)!!
+    val product = db.productDao().getById(prodId)!!
+    val saleRes = repo.createSale(
+      customer = customer,
+      product = product,
+      quantity = 1,
+      saleType = SaleType.CASH,
+      currency = CurrencyCode.USD,
+      paidAmountInput = 110.0
+    )
+    assertTrue(saleRes.isSuccess)
+    val createdId = saleRes.getOrThrow().id
+
+    val unsyncedBefore = db.kasaDao().getAllUnsyncedData()
+    assertTrue(unsyncedBefore.any { it.id == createdId && !it.isSynced })
+
+    db.kasaDao().markAsSynced()
+    val unsyncedAfter = db.kasaDao().getAllUnsyncedData()
+    assertTrue(unsyncedAfter.isEmpty())
   }
 }

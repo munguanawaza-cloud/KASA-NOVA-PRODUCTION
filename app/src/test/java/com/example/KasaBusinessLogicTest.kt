@@ -12,9 +12,9 @@ import org.junit.Test
 class KasaBusinessLogicTest {
 
     @Test
-    fun productCategoriesAreStrictlyCuisineBeauteMaison() {
-        assertEquals(listOf("Cuisine", "Beauté", "Maison"), ProductCategory.ALL)
-        assertFalse(ProductCategory.ALL.any { it.contains("Solar", ignoreCase = true) })
+    fun productCategoriesIncludeAppliancesAndSolarEnergy() {
+        assertEquals(listOf("Cuisine", "Beauté", "Maison", "Énergie Solaire"), ProductCategory.ALL)
+        assertTrue(ProductCategory.ALL.contains(ProductCategory.SOLAIRE))
     }
 
     @Test

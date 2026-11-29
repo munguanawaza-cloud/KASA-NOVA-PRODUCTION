@@ -24,6 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ArrowDropUp
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -34,11 +36,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuAnchorType
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -79,6 +78,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.CurrencyCode
 import com.example.data.local.CustomerEntity
+import com.example.data.local.CustomerSource
 import com.example.data.local.ProductEntity
 import com.example.data.local.SaleEntity
 import com.example.data.local.SaleType
@@ -95,7 +95,6 @@ import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NewSaleScreen(
     state: KasaUiState,
@@ -109,6 +108,8 @@ fun NewSaleScreen(
         dueDaysAhead: Int,
         signaturePath: String,
         isGiveawayEntry: Boolean,
+        installmentMonths: Int,
+        marketingSource: String,
         onSuccess: (SaleEntity) -> Unit,
         onError: (String) -> Unit
     ) -> Unit,
@@ -131,7 +132,8 @@ fun NewSaleScreen(
     var saleType by remember { mutableStateOf(SaleType.CASH) }
     var currency by remember { mutableStateOf(CurrencyCode.USD) }
     var paidInputText by remember { mutableStateOf("0") }
-    var dueDaysText by remember { mutableStateOf("30") }
+    var monthsText by remember { mutableStateOf("3") }
+    var marketingSource by remember { mutableStateOf(CustomerSource.DIRECT) }
     var signaturePath by remember { mutableStateOf("") }
     var showSignatureDialog by remember { mutableStateOf(false) }
     var showScanDialog by remember { mutableStateOf(false) }
@@ -229,6 +231,18 @@ fun NewSaleScreen(
             )
         }
 
+        // Marketing Source Dropdown (Facebook, TikTok, WhatsApp, Direct)
+        item {
+            val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+            CustomDropdown(
+                label = if (isArabic) "مصدر التسويق (Marketing Source)" else "Source Marketing",
+                options = CustomerSource.MARKETING_SOURCES,
+                selected = marketingSource,
+                onSelected = { marketingSource = it },
+                anchorTestTag = "sale_marketing_source_dropdown"
+            )
+        }
+
         // Quantity Stepper & Currency Radio
         item {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
@@ -282,6 +296,7 @@ fun NewSaleScreen(
                         }
                     }
 
+                    val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -294,7 +309,11 @@ fun NewSaleScreen(
                                 .testTag("sale_type_cash_radio")
                         ) {
                             RadioButton(selected = saleType == SaleType.CASH, onClick = { saleType = SaleType.CASH })
-                            Text(strings.saleTypeCash, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = if (isArabic) "Comptant (كاش)" else "Comptant",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -307,16 +326,24 @@ fun NewSaleScreen(
                                 selected = saleType == SaleType.INSTALLMENT,
                                 onClick = { saleType = SaleType.INSTALLMENT }
                             )
-                            Text(strings.saleTypeInstallment, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = if (isArabic) "Plan de Versement (تقسيط)" else "Plan de Versement",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
 
                     if (saleType == SaleType.INSTALLMENT) {
+                        val monthsCount = (monthsText.toIntOrNull() ?: 3).coerceIn(1, 24)
+                        val monthlyPayment = remaining / monthsCount
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedTextField(
                                 value = paidInputText,
                                 onValueChange = { paidInputText = it },
-                                label = { Text("${strings.initialPaidAmount} ($currency)") },
+                                label = {
+                                    Text(if (isArabic) "المقدم / Acompte ($currency)" else "Acompte ($currency)")
+                                },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
                                 modifier = Modifier
@@ -324,14 +351,28 @@ fun NewSaleScreen(
                                     .testTag("initial_paid_input")
                             )
                             OutlinedTextField(
-                                value = dueDaysText,
-                                onValueChange = { dueDaysText = it },
-                                label = { Text(strings.dueDateLabel) },
+                                value = monthsText,
+                                onValueChange = { monthsText = it },
+                                label = {
+                                    Text(if (isArabic) "عدد الأشهر / Mois" else "Nombre de mois")
+                                },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 singleLine = true,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .testTag("due_days_input")
+                                    .testTag("installment_months_input")
+                            )
+                        }
+                        if (remaining > 0.0) {
+                            Text(
+                                text = if (isArabic) {
+                                    "القسط الشهري: ${formatCurrency(monthlyPayment, currency)} × $monthsCount شهر"
+                                } else {
+                                    "Mensualité : ${formatCurrency(monthlyPayment, currency)} × $monthsCount mois"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SovereignGold,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
@@ -470,7 +511,8 @@ fun NewSaleScreen(
                             return@Button
                         }
                         errorMessage = null
-                        val dueDays = dueDaysText.toIntOrNull() ?: 30
+                        val months = (monthsText.toIntOrNull() ?: 3).coerceIn(1, 24)
+                        val dueDays = months * 30
                         onCreateSale(
                             cust,
                             prod,
@@ -481,6 +523,8 @@ fun NewSaleScreen(
                             dueDays,
                             signaturePath,
                             isGiveawayEntry,
+                            months,
+                            marketingSource,
                             { created ->
                                 lastCreatedSale = created
                             },
@@ -500,14 +544,16 @@ fun NewSaleScreen(
                 }
 
                 if (lastCreatedSale != null) {
+                    val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
                     OutlinedButton(
                         onClick = {
                             val sale = lastCreatedSale ?: return@OutlinedButton
                             scope.launch {
                                 runCatching {
                                     val cust = state.customers.find { it.id == sale.customerId }
-                                    val uri = PdfGenerator.generateSaleInvoicePdf(context, sale, cust)
-                                    context.startActivity(PdfGenerator.buildSharePdfIntent(uri))
+                                    val months = (monthsText.toIntOrNull() ?: 3).coerceIn(1, 24)
+                                    val uri = PdfGenerator.generateSaleInvoicePdf(context, sale, cust, months)
+                                    context.startActivity(PdfGenerator.buildSharePdfIntent(context, uri))
                                 }.onFailure { err ->
                                     errorMessage = err.localizedMessage ?: "PDF unavailable"
                                 }
@@ -519,7 +565,7 @@ fun NewSaleScreen(
                     ) {
                         Icon(Icons.Filled.PictureAsPdf, contentDescription = strings.generatePdf)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(strings.generatePdf)
+                        Text(if (isArabic) "مشاركة الفاتورة PDF" else "Partager PDF")
                     }
                 }
             }
@@ -560,7 +606,8 @@ fun NewSaleScreen(
                             return@ScanReportScreen
                         }
                         errorMessage = null
-                        val dueDays = dueDaysText.toIntOrNull() ?: 30
+                        val months = (monthsText.toIntOrNull() ?: 3).coerceIn(1, 24)
+                        val dueDays = months * 30
                         val failures = mutableListOf<String>()
                         lines.forEach { line ->
                             val prod = state.products.find { it.id == line.productId }
@@ -588,6 +635,8 @@ fun NewSaleScreen(
                                     dueDays,
                                     signaturePath,
                                     isGiveawayEntry,
+                                    months,
+                                    marketingSource,
                                     { created ->
                                         lastCreatedSale = created
                                     },
@@ -607,50 +656,24 @@ fun NewSaleScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CustomDropdown(
-    label: String,
-    options: List<String>,
-    selected: String,
-    onSelected: (String) -> Unit,
-    modifier: Modifier = Modifier,
-    anchorTestTag: String? = null
+    label: String, options: List<String>, selected: String, onSelected: (String) -> Unit,
+    modifier: Modifier = Modifier, anchorTestTag: String? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
-    ExposedDropdownMenuBox(
-        expanded = expanded,
-        onExpandedChange = { expanded = !expanded },
-        modifier = modifier.fillMaxWidth()
-    ) {
+    Box(modifier = modifier.fillMaxWidth()) {
         OutlinedTextField(
-            value = selected,
-            onValueChange = {},
-            readOnly = true,
-            label = { Text(label) },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-            colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
-            modifier = Modifier
-                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
-                .fillMaxWidth()
-                .let { if (anchorTestTag != null) it.testTag(anchorTestTag) else it }
+            value = selected, onValueChange = {}, readOnly = true, label = { Text(label) },
+            trailingIcon = { Icon(if (expanded) Icons.Filled.ArrowDropUp else Icons.Filled.ArrowDropDown, contentDescription = null) },
+            modifier = Modifier.fillMaxWidth().let { if (anchorTestTag != null) it.testTag(anchorTestTag) else it }
         )
-        ExposedDropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false }
-        ) {
+        Box(modifier = Modifier.matchParentSize().clickable { expanded = !expanded })
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             options.forEachIndexed { index, option ->
                 DropdownMenuItem(
-                    text = { Text(option) },
-                    onClick = {
-                        onSelected(option)
-                        expanded = false
-                    },
-                    modifier = if (anchorTestTag != null) {
-                        Modifier.testTag("${anchorTestTag}_item_$index")
-                    } else {
-                        Modifier
-                    }
+                    text = { Text(option) }, onClick = { onSelected(option); expanded = false },
+                    modifier = if (anchorTestTag != null) Modifier.testTag("${anchorTestTag}_item_$index") else Modifier
                 )
             }
         }

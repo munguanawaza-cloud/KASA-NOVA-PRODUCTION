@@ -8,8 +8,11 @@ const fs = require("node:fs");
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
-const ALICE_UID = "alice_hamada_01";
-const BOB_UID = "bob_kolwezi_02";
+const SHOP_ID = "shop_kolwezi_01";
+const OTHER_SHOP_ID = "shop_lubumbashi_02";
+const OWNER_UID = "owner_hamada_01";
+const AGENT1_UID = "agent_kolwezi_01";
+const AGENT2_UID = "agent_kolwezi_02";
 
 const [emulatorHost, emulatorPortStr] = (
   process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
@@ -40,201 +43,186 @@ beforeEach(async () => {
   }
 });
 
-test("Unauthenticated users cannot read or write synced KASA NOVA collections", async () => {
+test("Unauthenticated users are denied read and write access to all KASA NOVA shop collections", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("customers").get());
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("products").get());
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("sales").get());
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("payments").get());
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("expenses").get());
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("cash_drops").get());
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("chat_messages").get());
+  const shopRef = unauthDb.collection("shops").doc(SHOP_ID);
+
+  await assertFails(shopRef.collection("customers").get());
+  await assertFails(shopRef.collection("products").get());
+  await assertFails(shopRef.collection("sales").get());
+  await assertFails(shopRef.collection("installments").get());
+  await assertFails(shopRef.collection("installment_schedules").get());
+  await assertFails(shopRef.collection("expenses").get());
+  await assertFails(shopRef.collection("cash_drops").get());
+  await assertFails(shopRef.collection("chat_messages").get());
+  await assertFails(
+    shopRef.collection("sales").doc("sale_unauth").set({
+      userId: "hacker",
+      amount: 100,
+      currency: "USD",
+    })
+  );
 });
 
-test("Owner can sync V5 customers, products, sales, payments, expenses, cash_drops, and chat_messages; cross-user access denied", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const now = new Date(Date.now() - 4000);
+test("Shop owner and agent can sync customers, products, sales, installments, schedules, expenses, and chat matching Kotlin payloads", async () => {
+  const ownerDb = testEnv
+    .authenticatedContext(OWNER_UID, { shopId: SHOP_ID, role: "owner" })
+    .firestore();
+  const agent1Db = testEnv
+    .authenticatedContext(AGENT1_UID, { shopId: SHOP_ID, role: "agent" })
+    .firestore();
+  const agent2Db = testEnv
+    .authenticatedContext(AGENT2_UID, { shopId: SHOP_ID, role: "agent" })
+    .firestore();
+  const otherShopDb = testEnv
+    .authenticatedContext("other_owner", { shopId: OTHER_SHOP_ID, role: "owner" })
+    .firestore();
 
+  const now = new Date(Date.now() - 2000);
+  const ownerShop = ownerDb.collection("shops").doc(SHOP_ID);
+  const agent1Shop = agent1Db.collection("shops").doc(SHOP_ID);
+  const agent2Shop = agent2Db.collection("shops").doc(SHOP_ID);
+
+  // Customer sync (from FirebaseSyncManager.syncPendingData)
   await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("customers").doc("cust_1").set({
-      userId: ALICE_UID,
+    agent1Shop.collection("customers").doc("cust_1").set({
+      userId: AGENT1_UID,
       localId: 1,
       name: "Dépôt Mwamba",
-      phone: "+243992120772",
-      address: "Manika, Kolwezi",
-      gpsLat: -10.7235,
-      gpsLng: 25.4920,
+      phone: "+243891733969",
+      address: "Kolwezi, Lualaba - RDC",
+      gpsLat: 0.0,
+      gpsLng: 0.0,
       source: "TikTok",
-      loyaltyPoints: 25,
+      loyaltyPoints: 20,
       createdAt: now,
       updatedAt: now,
     })
   );
 
+  // Owner creates product including Énergie Solaire
   await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("products").doc("prod_1").set({
-      userId: ALICE_UID,
+    ownerShop.collection("products").doc("prod_1").set({
+      userId: OWNER_UID,
       localId: 1,
-      name: "Mixeur Professionnel 2L",
-      category: "Cuisine",
-      costUsd: 24.0,
-      costCdf: 68000,
-      priceUsd: 38.0,
-      priceCdf: 108000,
-      stockQuantity: 14,
+      name: "Kit Solaire 300W",
+      category: "Énergie Solaire",
+      costUsd: 120.0,
+      costCdf: 336000.0,
+      priceUsd: 210.0,
+      priceCdf: 588000.0,
+      stockQuantity: 8,
       videoUrl: "",
       createdAt: now,
       updatedAt: now,
     })
   );
 
-  // Reject disallowed category
+  // Agent cannot overwrite products
   await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("products").doc("prod_bad").set({
-      userId: ALICE_UID,
-      localId: 2,
-      name: "Invalid Category Item",
-      category: "Other",
-      costUsd: 10,
-      costCdf: 28000,
-      priceUsd: 15,
-      priceCdf: 42000,
-      stockQuantity: 5,
-      videoUrl: "",
-      createdAt: now,
-      updatedAt: now,
-    })
+    agent1Shop.collection("products").doc("prod_1").update({ priceUsd: 1.0 })
   );
 
+  // Agent creates sale (Plan de Versement)
   await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("sales").doc("sale_1").set({
-      userId: ALICE_UID,
+    agent1Shop.collection("sales").doc("sale_1").set({
+      userId: AGENT1_UID,
       localId: 1,
+      amount: 210.0,
+      currency: "USD",
       customerId: 1,
       productId: 1,
       customerName: "Dépôt Mwamba",
-      productName: "Ciment Gris 50kg",
+      productName: "Kit Solaire 300W",
       customerSource: "TikTok",
       type: "INSTALLMENT",
-      quantity: 10,
-      totalPrice: 120.0,
-      profitAmount: 35.0,
-      currency: "USD",
-      paidAmount: 40.0,
-      remainingAmount: 80.0,
+      quantity: 1,
+      totalPrice: 210.0,
+      profitAmount: 90.0,
+      paidAmount: 60.0,
+      remainingAmount: 150.0,
       dueDate: 1800000000000,
-      signaturePath: "/data/user/0/com.aistudio.kasanova/files/signatures/sig_1.png",
-      isGiveawayEntry: true,
-      dayKey: "2026-11-26",
+      signaturePath: "",
+      isGiveawayEntry: false,
+      dayKey: "2026-11-29",
       createdAt: now,
       updatedAt: now,
     })
   );
 
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("sales").doc("sale_1").update({
-      paidAmount: 80.0,
-      remainingAmount: 40.0,
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
+  // Agent 2 cannot read Agent 1's sale; Owner can read it; Other shop cannot read it
+  await assertFails(agent2Shop.collection("sales").doc("sale_1").get());
+  await assertSucceeds(ownerShop.collection("sales").doc("sale_1").get());
+  await assertFails(otherShopDb.collection("shops").doc(SHOP_ID).collection("sales").doc("sale_1").get());
 
+  // Installment payment record
   await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("payments").doc("pay_1").set({
-      userId: ALICE_UID,
+    agent1Shop.collection("installments").doc("inst_1").set({
+      userId: AGENT1_UID,
       localId: 1,
       saleId: 1,
       customerName: "Dépôt Mwamba",
-      amount: 38.0,
-      discountApplied: 2.0,
+      amount: 50.0,
+      discountApplied: 0.0,
       currency: "USD",
-      dayKey: "2026-11-26",
+      dayKey: "2026-11-29",
       createdAt: now,
       updatedAt: now,
     })
   );
+  await assertFails(agent1Shop.collection("installments").doc("inst_1").delete());
 
+  // Installment schedule record (Plan de Versement)
   await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("expenses").doc("exp_1").set({
-      userId: ALICE_UID,
+    agent1Shop.collection("installment_schedules").doc("sched_1").set({
+      userId: AGENT1_UID,
       localId: 1,
-      title: "Carburant Kolwezi",
-      amount: 10.0,
-      currency: "USD",
-      dayKey: "2026-11-26",
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-
-  // Cash Vault Drop: Agent creates PENDING, Owner confirms COMPLETED
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("cash_drops").doc("drop_1").set({
-      userId: ALICE_UID,
-      amount: 150.0,
-      currency: "USD",
-      otp: "4821",
-      status: "PENDING",
-      agentName: "Agent Kolwezi",
-      note: "Dépôt fin de tournée",
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-
-  const confirmTime = new Date(Date.now() - 1000);
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("cash_drops").doc("drop_1").update({
-      status: "COMPLETED",
-      confirmedAt: confirmTime,
-      updatedAt: confirmTime,
-    })
-  );
-
-  // Cannot re-open completed drop
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("cash_drops").doc("drop_1").update({
-      status: "PENDING",
-      confirmedAt: confirmTime,
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
-
-  // Real-time chat messages
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("chat_messages").doc("msg_1").set({
-      userId: ALICE_UID,
-      senderRole: "AGENT",
-      senderName: "Agent Kolwezi",
-      text: "Client Musompo prêt pour encaissement.",
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-
-  // Reject cross-user reads/writes
-  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("cash_drops").get());
-  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("chat_messages").get());
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("sales").doc("sale_1").update({
-      remainingAmount: 0,
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-
-  // Reject invalid source or invalid OTP
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("cash_drops").doc("drop_bad").set({
-      userId: ALICE_UID,
+      saleId: 1,
+      installmentNumber: 1,
+      dueDate: 1800000000000,
       amount: 50.0,
       currency: "USD",
-      otp: "12AB",
-      status: "PENDING",
-      agentName: "Agent",
-      note: "",
+      isPaid: false,
+      paidAt: 0,
+      notes: "Versement #1 / 3",
+      updatedAt: now,
+    })
+  );
+  await assertFails(agent2Shop.collection("installment_schedules").doc("sched_1").get());
+  await assertFails(agent1Shop.collection("installment_schedules").doc("sched_1").delete());
+
+  // Expense record
+  await assertSucceeds(
+    agent1Shop.collection("expenses").doc("exp_1").set({
+      userId: AGENT1_UID,
+      localId: 1,
+      title: "Transport Kolwezi",
+      amount: 15.0,
+      currency: "USD",
+      dayKey: "2026-11-29",
       createdAt: now,
       updatedAt: now,
     })
+  );
+
+  // Chat message
+  await assertSucceeds(
+    agent1Shop.collection("chat_messages").doc("msg_1").set({
+      senderId: AGENT1_UID,
+      senderRole: "AGENT",
+      senderName: "Agent Kolwezi",
+      text: "Client prêt pour livraison solaire.",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Client cannot write cash_drops, cash_drop_secrets, or user role claims
+  await assertFails(
+    ownerShop.collection("cash_drops").doc("drop_1").set({ userId: OWNER_UID, amount: 100 })
+  );
+  await assertFails(ownerShop.collection("cash_drop_secrets").doc("drop_1").get());
+  await assertFails(
+    agent1Shop.collection("users").doc(AGENT1_UID).set({ role: "owner", shopId: SHOP_ID })
   );
 });

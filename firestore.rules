@@ -107,6 +107,22 @@ service cloud.firestore {
         allow delete: if isOwner(shopId); // Agents NEVER delete installments
       }
 
+      // Installment schedules (Plan de Versement): user-scoped create/update, owner full access
+      match /installment_schedules/{scheduleId} {
+        allow read: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid);
+        allow create: if isShopMember(shopId)
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.amount is number
+          && request.resource.data.amount > 0
+          && request.resource.data.installmentNumber is int
+          && request.resource.data.installmentNumber >= 1
+          && request.resource.data.installmentNumber <= 24
+          && (!('currency' in request.resource.data) || request.resource.data.currency in ['USD', 'CDF'])
+          && (!('notes' in request.resource.data) || (request.resource.data.notes is string && request.resource.data.notes.size() <= 200));
+        allow update: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid);
+        allow delete: if isOwner(shopId);
+      }
+
       // Leads: agents read/create/update only docs where userId == request.auth.uid, never delete; owner full access
       match /leads/{leadId} {
         allow read: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid);

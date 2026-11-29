@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -64,6 +65,7 @@ data class KasaUiState(
     val lowStockCount: Int = 0,
     val unsyncedCount: Int = 0,
     val isSyncing: Boolean = false,
+    val syncStatusMessage: String? = null,
     val isOnline: Boolean = false,
     val isFirebaseAvailable: Boolean = false,
     val isCloudSignedIn: Boolean = false,
@@ -347,24 +349,59 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun syncToCloud() {
         viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(isSyncing = true, bannerMessage = null, isOnline = repository.isOnline()) }
+            val strings = if (_uiState.value.language == AppLanguage.FR) FrenchStrings else ArabicStrings
+            _uiState.update {
+                it.copy(
+                    isSyncing = true,
+                    syncStatusMessage = strings.modeSyncing,
+                    bannerMessage = null,
+                    isOnline = repository.isOnline()
+                )
+            }
             try {
+                val appContext = getApplication<Application>()
+                val request = com.example.data.sync.SyncWorker.enqueueImmediate(appContext)
+                val workManager = androidx.work.WorkManager.getInstance(appContext)
+
+                val finalState = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+                    workManager.getWorkInfoByIdFlow(request.id).firstOrNull { info ->
+                        info != null && (
+                            info.state == androidx.work.WorkInfo.State.SUCCEEDED ||
+                                info.state == androidx.work.WorkInfo.State.FAILED ||
+                                info.state == androidx.work.WorkInfo.State.CANCELLED ||
+                                (info.state == androidx.work.WorkInfo.State.ENQUEUED && info.runAttemptCount > 0)
+                            )
+                    }
+                }
+
                 val firebaseAvailable = repository.isFirebaseAvailable()
                 val cloudSignedIn = if (firebaseAvailable) repository.isCloudSignedIn() else false
-                val result = repository.syncNow()
-                _uiState.update { state ->
-                    state.copy(
-                        isSyncing = false,
-                        isFirebaseAvailable = firebaseAvailable,
-                        isCloudSignedIn = cloudSignedIn,
-                        bannerMessage = result.fold(
-                            onSuccess = { report ->
-                                val strings = if (state.language == AppLanguage.FR) FrenchStrings else ArabicStrings
-                                "${strings.syncComplete} (${report.totalSynced})"
-                            },
-                            onFailure = { err -> err.localizedMessage ?: "Sync error" }
+                val currentStrings = if (_uiState.value.language == AppLanguage.FR) FrenchStrings else ArabicStrings
+
+                if (finalState?.state == androidx.work.WorkInfo.State.SUCCEEDED) {
+                    val count = finalState?.outputData?.getInt(com.example.data.sync.SyncWorker.KEY_SYNCED_COUNT, 0) ?: 0
+                    _uiState.update {
+                        it.copy(
+                            isSyncing = false,
+                            isFirebaseAvailable = firebaseAvailable,
+                            isCloudSignedIn = cloudSignedIn,
+                            syncStatusMessage = currentStrings.syncComplete,
+                            bannerMessage = if (count > 0) "${currentStrings.syncComplete} ($count)" else currentStrings.syncComplete
                         )
-                    )
+                    }
+                } else {
+                    val errorMsg = com.example.data.sync.SyncWorker.lastSyncError
+                        ?: repository.syncNow().exceptionOrNull()?.localizedMessage
+                        ?: "Sync error"
+                    _uiState.update {
+                        it.copy(
+                            isSyncing = false,
+                            isFirebaseAvailable = firebaseAvailable,
+                            isCloudSignedIn = cloudSignedIn,
+                            syncStatusMessage = errorMsg,
+                            bannerMessage = errorMsg
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -373,6 +410,7 @@ class KasaViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isSyncing = false,
+                        syncStatusMessage = e.localizedMessage ?: "Sync unavailable",
                         bannerMessage = e.localizedMessage ?: "Sync unavailable"
                     )
                 }

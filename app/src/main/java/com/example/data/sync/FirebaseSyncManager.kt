@@ -87,11 +87,14 @@ class FirebaseSyncManager(
         if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
         }
-        val firestore = FirebaseFirestore.getInstance()
-        val settings = com.google.firebase.firestore.FirebaseFirestoreSettings.Builder()
-            .setPersistenceEnabled(true)
-            .build()
-        firestore.firestoreSettings = settings
+        val dbId = context.getString(com.example.R.string.firestore_database_id)
+        val firestore = FirebaseFirestore.getInstance(dbId)
+        runCatching {
+            val settings = com.google.firebase.firestore.FirebaseFirestoreSettings.Builder()
+                .setPersistenceEnabled(true)
+                .build()
+            firestore.firestoreSettings = settings
+        }
         firestore
     }.onFailure { err ->
         CrashReporter.logBreadcrumb(TAG, "FirebaseFirestore unavailable: ${err.message}")
@@ -547,6 +550,30 @@ class FirebaseSyncManager(
             }
             if (unsyncedExpenses.isNotEmpty()) {
                 localDb.expenseDao().markSynced(unsyncedExpenses.map { it.id })
+            }
+
+            val unsyncedInstallments = localDb.installmentDao().getUnsynced()
+            for (inst in unsyncedInstallments) {
+                val docRef = shopDoc.collection("installment_schedules").document("sched_${inst.id}")
+                currentPath = docRef.path
+                docRef.set(
+                    mapOf(
+                        "userId" to user.uid,
+                        "localId" to inst.id,
+                        "saleId" to inst.saleId,
+                        "installmentNumber" to inst.installmentNumber,
+                        "dueDate" to inst.dueDate,
+                        "amount" to inst.amount,
+                        "currency" to inst.currency,
+                        "isPaid" to inst.isPaid,
+                        "paidAt" to (inst.paidAt ?: 0L),
+                        "notes" to inst.notes,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            if (unsyncedInstallments.isNotEmpty()) {
+                localDb.installmentDao().markSynced(unsyncedInstallments.map { it.id })
             }
 
             Result.success(

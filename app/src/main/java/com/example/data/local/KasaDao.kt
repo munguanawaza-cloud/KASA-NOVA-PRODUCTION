@@ -215,3 +215,27 @@ interface InstallmentDao {
     @Query("UPDATE installments SET is_synced = 1 WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<Long>)
 }
+
+@Dao
+interface KasaDao {
+    @Query("SELECT * FROM sales WHERE is_synced = 0")
+    suspend fun getAllUnsyncedData(): List<SaleEntity>
+
+    @Query("UPDATE sales SET is_synced = 1 WHERE is_synced = 0")
+    suspend fun markAsSynced()
+
+    @Query("SELECT * FROM customers WHERE is_synced = 0")
+    suspend fun getUnsyncedCustomers(): List<CustomerEntity>
+
+    @Query("SELECT * FROM products WHERE is_synced = 0")
+    suspend fun getUnsyncedProducts(): List<ProductEntity>
+
+    @Query("SELECT * FROM payments WHERE is_synced = 0")
+    suspend fun getUnsyncedPayments(): List<PaymentEntity>
+
+    @Query("SELECT * FROM expenses WHERE is_synced = 0")
+    suspend fun getUnsyncedExpenses(): List<ExpenseEntity>
+
+    @Query("SELECT * FROM installments WHERE is_synced = 0")
+    suspend fun getUnsyncedInstallments(): List<InstallmentEntity>
+}

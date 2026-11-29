@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,15 +26,18 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Dataset
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PersonSearch
+import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
@@ -62,6 +67,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -101,9 +107,11 @@ fun OwnerDashboardScreen(
     onNavigateScanReport: () -> Unit = {}
 ) {
     val strings = LocalKasaStrings.current
+    val context = LocalContext.current
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
     var showExpenseDialog by remember { mutableStateOf(false) }
     var showSqliteExportDialog by remember { mutableStateOf(false) }
+    var showBusinessCardDialog by remember { mutableStateOf(false) }
     val otpInputs = remember { mutableStateMapOf<String, String>() }
     val pendingDrops = state.cashDrops.filter { it.status == "PENDING" }
 
@@ -334,15 +342,17 @@ fun OwnerDashboardScreen(
                                 strokeWidth = 2.dp,
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(strings.modeSyncing, maxLines = 1)
                         } else {
                             Icon(
                                 imageVector = if (state.unsyncedCount == 0) Icons.Filled.CloudDone else Icons.Filled.CloudSync,
                                 contentDescription = strings.syncNow,
                                 modifier = Modifier.size(18.dp)
                             )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(strings.syncNow, maxLines = 1)
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(strings.syncNow, maxLines = 1)
                     }
 
                     OutlinedButton(
@@ -357,6 +367,21 @@ fun OwnerDashboardScreen(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(strings.addExpense, maxLines = 1)
                     }
+                }
+                if (state.syncStatusMessage != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val statusColor = when {
+                        state.isSyncing -> SovereignGold
+                        state.syncStatusMessage == strings.syncComplete -> UsdEmerald
+                        else -> OverdueCrimson
+                    }
+                    Text(
+                        text = state.syncStatusMessage,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = statusColor,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.testTag("dashboard_sync_status")
+                    )
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedButton(
@@ -375,6 +400,29 @@ fun OwnerDashboardScreen(
                     Text(
                         text = if (isArabic) "تصدير قاعدة البيانات (SQLite .db)" else "Exporter Base SQLite (.db)",
                         color = SovereignGold
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = { showBusinessCardDialog = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = UsdEmerald),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_business_card_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.QrCode,
+                        contentDescription = "Carte de Visite",
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isArabic) {
+                            "الكارت الإلكتروني · QR Code & vCard"
+                        } else {
+                            "Carte de Visite Digitale (QR / vCard)"
+                        },
+                        fontWeight = FontWeight.Bold
                     )
                 }
                 if (state.products.isEmpty() && state.customers.isEmpty()) {
@@ -397,7 +445,7 @@ fun OwnerDashboardScreen(
             }
         }
 
-        // 8-Module Navigation Grid (Inventory, CRM, New Sale, Collections, Cash Vault, Map, Chat, AI)
+        // 8-Module Navigation Grid (Inventory, CRM, New Sale, Collections, Cash Vault, Chat, AI)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -607,7 +655,7 @@ fun OwnerDashboardScreen(
                         fontWeight = FontWeight.Bold
                     )
                     val totalSalesCount = state.salesBySource.values.sum().coerceAtLeast(1)
-                    CustomerSource.ALL.forEach { src ->
+                    CustomerSource.MARKETING_SOURCES.forEach { src ->
                         val count = state.salesBySource[src] ?: 0
                         val fraction = count.toFloat() / totalSalesCount.toFloat()
                         Column {
@@ -643,6 +691,53 @@ fun OwnerDashboardScreen(
                             )
                         }
                     }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (isArabic) "فتح صفحات التسويق" else "Ouvrir les Pages Marketing",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.facebook.com")))
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("open_facebook_page_button")
+                        ) {
+                            Text("Facebook", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.tiktok.com")))
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("open_tiktok_page_button")
+                        ) {
+                            Text("TikTok", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/243891733969")))
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("open_whatsapp_page_button")
+                        ) {
+                            Text("WhatsApp", maxLines = 1)
+                        }
+                    }
                 }
             }
         }
@@ -663,6 +758,12 @@ fun OwnerDashboardScreen(
             initialTarget = KasaSqliteDbTarget.MAIN_OFFLINE,
             isArabic = isArabic,
             onDismiss = { showSqliteExportDialog = false }
+        )
+    }
+
+    if (showBusinessCardDialog) {
+        DigitalBusinessCardDialog(
+            onDismiss = { showBusinessCardDialog = false }
         )
     }
 }

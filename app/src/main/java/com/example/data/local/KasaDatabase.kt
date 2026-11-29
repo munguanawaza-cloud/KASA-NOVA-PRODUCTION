@@ -32,6 +32,7 @@ abstract class KasaDatabase : RoomDatabase() {
     abstract fun expenseDao(): ExpenseDao
     abstract fun chatDao(): ChatDao
     abstract fun installmentDao(): InstallmentDao
+    abstract fun kasaDao(): KasaDao
 
     companion object {
         private const val DB_NAME = "kasa_nova_offline.db"

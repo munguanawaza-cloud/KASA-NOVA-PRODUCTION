@@ -93,6 +93,7 @@ import com.example.ui.FrenchStrings
 import com.example.ui.KasaViewModel
 import com.example.ui.LocalKasaStrings
 import com.example.ui.theme.KasaNovaTheme
+import com.example.ui.theme.OverdueCrimson
 import com.example.ui.theme.PromiseAmber
 import com.example.ui.theme.SovereignGold
 import com.example.ui.theme.UsdEmerald
@@ -436,7 +437,23 @@ fun MainAppScaffold(
                             composable(KasaRoutes.ROUTE_NEW_SALE) {
                                 NewSaleScreen(
                                     state = state,
-                                    onCreateSale = kasaViewModel::createSale,
+                                    onCreateSale = { customer, product, quantity, saleType, currency, paidAmountInput, dueDaysAhead, signaturePath, isGiveawayEntry, installmentMonths, marketingSource, onSuccess, onError ->
+                                        kasaViewModel.createSale(
+                                            customer = customer,
+                                            product = product,
+                                            quantity = quantity,
+                                            saleType = saleType,
+                                            currency = currency,
+                                            paidAmountInput = paidAmountInput,
+                                            dueDaysAhead = dueDaysAhead,
+                                            signaturePath = signaturePath,
+                                            isGiveawayEntry = isGiveawayEntry,
+                                            installmentMonths = installmentMonths,
+                                            marketingSource = marketingSource,
+                                            onSuccess = onSuccess,
+                                            onError = onError
+                                        )
+                                    },
                                     onNavigateScanReport = { navController.navigate(KasaRoutes.ROUTE_SCAN_REPORT) }
                                 )
                             }
