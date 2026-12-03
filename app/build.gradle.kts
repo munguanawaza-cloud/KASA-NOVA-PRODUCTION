@@ -25,10 +25,20 @@ android {
 
   signingConfigs {
     create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
-      storePassword = "android"
-      keyAlias = "androiddebugkey"
-      keyPassword = "android"
+      // CI injects one persistent keystore through GitHub Actions secrets.
+      // Local Android Studio builds retain the standard local debug keystore.
+      val ciKeystorePath = System.getenv("KEYSTORE_PATH")
+      if (!ciKeystorePath.isNullOrBlank()) {
+        storeFile = file(ciKeystorePath)
+        storePassword = System.getenv("KEYSTORE_PASSWORD") ?: error("KEYSTORE_PASSWORD is required when KEYSTORE_PATH is set")
+        keyAlias = System.getenv("KEY_ALIAS") ?: error("KEY_ALIAS is required when KEYSTORE_PATH is set")
+        keyPassword = System.getenv("KEY_PASSWORD") ?: error("KEY_PASSWORD is required when KEYSTORE_PATH is set")
+      } else {
+        storeFile = file("${rootDir}/debug.keystore")
+        storePassword = "android"
+        keyAlias = "androiddebugkey"
+        keyPassword = "android"
+      }
     }
   }
 
