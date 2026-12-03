@@ -15,24 +15,80 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v4
 
-    - name: Verify Android project structure & Firebase config
+    - name: Restore and validate Firebase Android configuration
       env:
         GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
       run: |
-        echo "Checking required Android files..."
+        set -euo pipefail
         test -f settings.gradle.kts
         test -f build.gradle.kts
         test -f app/build.gradle.kts
         test -f gradle/libs.versions.toml
-        if [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
-          printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-          echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON secret."
-        fi
-        if [ -f app/google-services.json ]; then
-          echo "Found app/google-services.json"
-        else
-          echo "::warning::app/google-services.json is missing; APK will build, but Google Sign-In requires uploading app/google-services.json or setting the GOOGLE_SERVICES_JSON secret."
-        fi
+
+        python3 <<'PY'
+        import base64
+        import json
+        import os
+        import pathlib
+        import re
+        import sys
+
+        config_path = pathlib.Path("app/google-services.json")
+        secret = os.environ.get("GOOGLE_SERVICES_JSON", "").strip()
+
+        if not config_path.is_file():
+            if not secret:
+                sys.exit("ERROR: Firebase config is missing. Add GOOGLE_SERVICES_JSON as raw JSON or Base64 in GitHub Actions secrets.")
+            candidates = [secret]
+            try:
+                candidates.append(base64.b64decode(secret, validate=False).decode("utf-8"))
+            except Exception:
+                pass
+            parsed = None
+            for candidate in candidates:
+                try:
+                    parsed = json.loads(candidate)
+                    break
+                except Exception:
+                    continue
+            if not isinstance(parsed, dict):
+                sys.exit("ERROR: GOOGLE_SERVICES_JSON is neither valid raw JSON nor valid Base64-encoded JSON.")
+            config_path.write_text(json.dumps(parsed, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")
+            print("Firebase config restored from GitHub Actions secret.")
+        else:
+            try:
+                parsed = json.loads(config_path.read_text(encoding="utf-8"))
+            except Exception as exc:
+                sys.exit(f"ERROR: app/google-services.json is invalid JSON: {exc}")
+
+        if not isinstance(parsed, dict) or not parsed.get("project_info", {}).get("project_id"):
+            sys.exit("ERROR: Firebase config is missing project_info.project_id.")
+        clients = parsed.get("client")
+        if not isinstance(clients, list) or not clients:
+            sys.exit("ERROR: Firebase config has no Android client entries.")
+
+        gradle = pathlib.Path("app/build.gradle.kts").read_text(encoding="utf-8")
+        match = re.search(r'applicationId\\s*=\\s*"([^"]+)"', gradle)
+        if not match:
+            sys.exit("ERROR: Could not determine applicationId from app/build.gradle.kts.")
+        application_id = match.group(1)
+        package_names = [
+            item.get("client_info", {}).get("android_client_info", {}).get("package_name")
+            for item in clients
+            if isinstance(item, dict)
+        ]
+        if application_id not in package_names:
+            sys.exit(
+                "ERROR: Firebase config has no client matching applicationId "
+                + application_id
+                + ". Registered package names: "
+                + ", ".join(name for name in package_names if name)
+            )
+
+        print("Firebase JSON syntax: valid")
+        print("Firebase project ID: " + parsed["project_info"]["project_id"])
+        print("Android applicationId match: " + application_id)
+        PY
 
     - name: Set up JDK 21
       uses: actions/setup-java@v4
@@ -47,6 +103,7 @@ jobs:
 
     - name: Restore fixed debug keystore and print SHA-1 / SHA-256
       run: |
+        set -euo pipefail
         mkdir -p ~/.android
         KEYSTORE_PATH="$GITHUB_WORKSPACE/debug.keystore"
         if [ -f debug.keystore.base64 ]; then
@@ -54,14 +111,14 @@ jobs:
           base64 -d debug.keystore.base64 > "$KEYSTORE_PATH"
         else
           echo "debug.keystore.base64 not found; generating a debug keystore at the exact path expected by Gradle..."
-          keytool -genkeypair -v \
-            -keystore "$KEYSTORE_PATH" \
-            -storepass android \
-            -keypass android \
-            -alias androiddebugkey \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
+          keytool -genkeypair -v \\
+            -keystore "$KEYSTORE_PATH" \\
+            -storepass android \\
+            -keypass android \\
+            -alias androiddebugkey \\
+            -keyalg RSA \\
+            -keysize 2048 \\
+            -validity 10000 \\
             -dname "CN=Android Debug,O=Android,C=US"
         fi
 
@@ -91,6 +148,17 @@ jobs:
 
     - name: Build Debug APK
       run: gradle assembleDebug --no-daemon
+
+    - name: Verify Firebase resources are packaged in APK
+      run: |
+        set -euo pipefail
+        APK="app/build/outputs/apk/debug/app-debug.apk"
+        test -s "$APK"
+        if ! unzip -p "$APK" resources.arsc | strings | grep -q "google_app_id"; then
+          echo "::error::Firebase google_app_id resource was not packaged into the APK."
+          exit 1
+        fi
+        echo "Firebase google_app_id resource is present in the APK."
 
     - name: Upload APK
       uses: actions/upload-artifact@v4
