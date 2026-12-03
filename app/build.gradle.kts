@@ -42,7 +42,7 @@ android {
     }
     debug {
       isMinifyEnabled = false
-      signingConfig = signingConfigs.getByName("debugConfig")
+      // Use Android Gradle Plugin default debug signing configuration.
     }
   }
   compileOptions {
