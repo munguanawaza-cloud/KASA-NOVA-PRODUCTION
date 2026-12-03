@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import android.util.Log
 import com.example.core.CrashReporter
+import com.example.core.configureAppCheck
 import com.google.firebase.FirebaseApp
 import java.io.File
 
@@ -10,9 +11,11 @@ class KasaApplication : Application() {
     override fun onCreate() {
         super.onCreate()
 
-        // FirebaseInitProvider normally initializes Firebase before Application.onCreate().
-        // Keep an explicit guarded fallback for environments where provider initialization
-        // is unavailable, and do not access Firebase services before this point.
+        // App Check MUST be installed before any Firebase product SDK is touched.
+        // FirebaseInitProvider may have created the FirebaseApp already; the
+        // provider factory is still installed here before app services start.
+        configureAppCheck(this)
+
         val firebaseApp = runCatching {
             FirebaseApp.getApps(this).firstOrNull() ?: FirebaseApp.initializeApp(this)
         }.onFailure { error ->
@@ -28,6 +31,7 @@ class KasaApplication : Application() {
             Log.i("KasaApplication", "Firebase initialized for project: ${firebaseApp.options.projectId}")
         }
 
+        // Initialize Firebase-dependent services only after App Check is configured.
         CrashReporter.init(this)
         com.example.data.sync.SyncWorker.init(this)
 
