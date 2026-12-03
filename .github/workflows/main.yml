@@ -48,24 +48,28 @@ jobs:
     - name: Restore fixed debug keystore and print SHA-1 / SHA-256
       run: |
         mkdir -p ~/.android
+        KEYSTORE_PATH="$GITHUB_WORKSPACE/debug.keystore"
         if [ -f debug.keystore.base64 ]; then
-          echo "Restoring fixed debug keystore from debug.keystore.base64..."
-          base64 -d debug.keystore.base64 > ~/.android/debug.keystore
+          echo "Restoring fixed debug keystore into the exact path expected by Gradle..."
+          base64 -d debug.keystore.base64 > "$KEYSTORE_PATH"
         else
-          echo "debug.keystore.base64 not found; generating a new debug keystore..."
-          keytool -genkey -v \
-            -keystore ~/.android/debug.keystore \
+          echo "debug.keystore.base64 not found; generating a debug keystore at the exact path expected by Gradle..."
+          keytool -genkeypair -v \
+            -keystore "$KEYSTORE_PATH" \
             -storepass android \
-            -alias androiddebugkey \
             -keypass android \
+            -alias androiddebugkey \
             -keyalg RSA \
             -keysize 2048 \
             -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
         fi
 
+        test -s "$KEYSTORE_PATH"
+        cp "$KEYSTORE_PATH" ~/.android/debug.keystore
+        echo "Keystore available at: $KEYSTORE_PATH"
         echo "=== DEBUG KEYSTORE FINGERPRINTS ==="
-        keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android | tee /tmp/keystore_info.txt
+        keytool -list -v -keystore "$KEYSTORE_PATH" -alias androiddebugkey -storepass android | tee /tmp/keystore_info.txt
         SHA1=$(grep -m1 "SHA1:" /tmp/keystore_info.txt | sed 's/.*SHA1:[[:space:]]*//')
         SHA256=$(grep -m1 "SHA256:" /tmp/keystore_info.txt | sed 's/.*SHA256:[[:space:]]*//')
         echo "STATIC_DEBUG_SHA1=$SHA1"
@@ -73,15 +77,14 @@ jobs:
 
         {
           echo "### KASA NOVA Debug Keystore Fingerprints"
-          echo "- **SHA-1**: \`$SHA1\`"
-          echo "- **SHA-256**: \`$SHA256\`"
+          echo "- **SHA-1**: `$SHA1`"
+          echo "- **SHA-256**: `$SHA256`"
         } >> "$GITHUB_STEP_SUMMARY"
 
     - name: Setup Gradle
       uses: gradle/actions/setup-gradle@v4
       with:
         gradle-version: '9.3.1'
-
 
     - name: Run Unit & Robolectric Tests
       run: gradle :app:testDebugUnitTest --no-daemon
