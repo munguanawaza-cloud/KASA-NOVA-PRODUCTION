@@ -53,7 +53,7 @@ jobs:
                     continue
             if not isinstance(parsed, dict):
                 sys.exit("ERROR: GOOGLE_SERVICES_JSON is neither valid raw JSON nor valid Base64-encoded JSON.")
-            config_path.write_text(json.dumps(parsed, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")
+            config_path.write_text(json.dumps(parsed, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             print("Firebase config restored from GitHub Actions secret.")
         else:
             try:
