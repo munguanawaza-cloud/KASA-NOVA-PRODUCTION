@@ -68,7 +68,7 @@ jobs:
             sys.exit("ERROR: Firebase config has no Android client entries.")
 
         gradle = pathlib.Path("app/build.gradle.kts").read_text(encoding="utf-8")
-        match = re.search(r'applicationId\\s*=\\s*"([^"]+)"', gradle)
+        match = re.search(r'applicationId\s*=\s*"([^"]+)"', gradle)
         if not match:
             sys.exit("ERROR: Could not determine applicationId from app/build.gradle.kts.")
         application_id = match.group(1)
@@ -111,14 +111,14 @@ jobs:
           base64 -d debug.keystore.base64 > "$KEYSTORE_PATH"
         else
           echo "debug.keystore.base64 not found; generating a debug keystore at the exact path expected by Gradle..."
-          keytool -genkeypair -v \\
-            -keystore "$KEYSTORE_PATH" \\
-            -storepass android \\
-            -keypass android \\
-            -alias androiddebugkey \\
-            -keyalg RSA \\
-            -keysize 2048 \\
-            -validity 10000 \\
+          keytool -genkeypair -v \
+            -keystore "$KEYSTORE_PATH" \
+            -storepass android \
+            -keypass android \
+            -alias androiddebugkey \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
         fi
 
