@@ -59,7 +59,7 @@ jobs:
                     continue
             if not isinstance(parsed, dict):
                 sys.exit("ERROR: GOOGLE_SERVICES_JSON is neither valid raw JSON nor valid Base64-encoded JSON.")
-            config_path.write_text(json.dumps(parsed, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")
+            config_path.write_text(json.dumps(parsed, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             print("Firebase config restored from GitHub Actions secret.")
         else:
             try:
@@ -74,7 +74,7 @@ jobs:
             sys.exit("ERROR: Firebase config has no Android client entries.")
 
         gradle = pathlib.Path("app/build.gradle.kts").read_text(encoding="utf-8")
-        match = re.search(r'applicationId\\s*=\\s*"([^"]+)"', gradle)
+        match = re.search(r'applicationId\s*=\s*"([^"]+)"', gradle)
         if not match:
             sys.exit("ERROR: Could not determine applicationId from app/build.gradle.kts.")
         application_id = match.group(1)
