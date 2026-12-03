@@ -12,9 +12,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      # Debug-only signing credentials. Never reuse this key for a production release.
+      KEYSTORE_PASSWORD: android
+      KEY_ALIAS: androiddebugkey
+      KEY_PASSWORD: android
 
     steps:
     - name: Checkout repository
@@ -58,7 +59,7 @@ jobs:
                     continue
             if not isinstance(parsed, dict):
                 sys.exit("ERROR: GOOGLE_SERVICES_JSON is neither valid raw JSON nor valid Base64-encoded JSON.")
-            config_path.write_text(json.dumps(parsed, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            config_path.write_text(json.dumps(parsed, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")
             print("Firebase config restored from GitHub Actions secret.")
         else:
             try:
@@ -73,7 +74,7 @@ jobs:
             sys.exit("ERROR: Firebase config has no Android client entries.")
 
         gradle = pathlib.Path("app/build.gradle.kts").read_text(encoding="utf-8")
-        match = re.search(r'applicationId\s*=\s*"([^"]+)"', gradle)
+        match = re.search(r'applicationId\\s*=\\s*"([^"]+)"', gradle)
         if not match:
             sys.exit("ERROR: Could not determine applicationId from app/build.gradle.kts.")
         application_id = match.group(1)
@@ -106,18 +107,16 @@ jobs:
       with:
         packages: 'platform-tools build-tools;36.0.0 platforms;android-36'
 
-    - name: Restore fixed signing keystore and print SHA-1 / SHA-256
+    - name: Restore persistent debug signing keystore and print SHA-1 / SHA-256
       run: |
         set -euo pipefail
-        for secret_name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
-          if [ -z "${!secret_name:-}" ]; then
-            echo "::error::Missing required GitHub Actions secret: $secret_name"
-            echo "Add KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD under Settings > Secrets and variables > Actions."
-            exit 1
-          fi
-        done
+        if [ -z "${KEYSTORE_BASE64:-}" ]; then
+          echo "::error::Missing GitHub Actions secret: KEYSTORE_BASE64"
+          echo "Add the supplied KASA NOVA debug keystore text as a Repository secret named KEYSTORE_BASE64."
+          exit 1
+        fi
 
-        KEYSTORE_PATH="$RUNNER_TEMP/kasanova-signing.keystore"
+        KEYSTORE_PATH="$RUNNER_TEMP/kasanova-debug.keystore"
         printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
         test -s "$KEYSTORE_PATH"
         keytool -list -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
@@ -129,7 +128,7 @@ jobs:
         echo "STATIC_KEYSTORE_SHA1=$SHA1"
         echo "STATIC_KEYSTORE_SHA256=$SHA256"
         {
-          echo "### KASA NOVA Fixed Signing Keystore"
+          echo "### KASA NOVA Persistent Debug Signing Keystore"
           echo "- **SHA-1**: `$SHA1`"
           echo "- **SHA-256**: `$SHA256`"
         } >> "$GITHUB_STEP_SUMMARY"
