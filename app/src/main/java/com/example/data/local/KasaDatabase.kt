@@ -4,12 +4,10 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
-import com.example.core.CrashReporter
-import com.example.core.KasaPreferences
 import net.sqlcipher.database.SQLiteDatabase
 import net.sqlcipher.database.SupportFactory
-import java.io.File
-import java.security.SecureRandom
+
+private const val SCHEMA_VERSION = 5
 
 @Database(
     entities = [
@@ -21,7 +19,7 @@ import java.security.SecureRandom
         ChatEntity::class,
         InstallmentEntity::class
     ],
-    version = 5,
+    version = SCHEMA_VERSION,
     exportSchema = false
 )
 abstract class KasaDatabase : RoomDatabase() {
@@ -36,8 +34,6 @@ abstract class KasaDatabase : RoomDatabase() {
 
     companion object {
         private const val DB_NAME = "kasa_nova_offline.db"
-        private const val PREF_KEY_PASSPHRASE = "kasa_sqlcipher_passphrase_hex"
-        private const val PREF_KEY_MIGRATED = "kasa_db_migrated_to_sqlcipher"
 
         @Volatile
         private var INSTANCE: KasaDatabase? = null
@@ -60,53 +56,23 @@ abstract class KasaDatabase : RoomDatabase() {
                 context,
                 KasaDatabase::class.java,
                 DB_NAME
-            ).fallbackToDestructiveMigration(dropAllTables = true)
+            ) // No destructive fallback: a missing migration must stop the app, not erase data.
 
             if (isSqlCipherAvailable) {
                 val (passphraseBytes, passphraseHex) = com.example.core.DbSafety.getOrCreateDeviceEncryptionKey(context)
-                migrateExistingPlainDbIfNeeded(context, passphraseHex)
+                val dbFile = context.getDatabasePath(DB_NAME)
+                DbRecovery.encryptIfPlaintext(dbFile, passphraseHex)
+                DbRecovery.restoreStranded(context, dbFile, passphraseHex, SCHEMA_VERSION)
                 val openHelperFactory = SupportFactory(passphraseBytes)
                 builder.openHelperFactory(openHelperFactory)
+            } else {
+                val dbFile = context.getDatabasePath(DB_NAME)
+                check(!dbFile.exists() || DbFileGuard.isPlaintext(dbFile)) {
+                    "SQLCipher unavailable; refusing to open an encrypted database without it"
+                }
             }
 
             return builder.build()
-        }
-
-        private fun getOrCreatePassphrase(context: Context): Pair<ByteArray, String> {
-            return com.example.core.DbSafety.getOrCreateDeviceEncryptionKey(context)
-        }
-
-        private fun migrateExistingPlainDbIfNeeded(context: Context, passphraseHex: String) {
-            val dbFile = context.getDatabasePath(DB_NAME)
-            if (!dbFile.exists()) return
-
-            val prefs = KasaPreferences.get(context)
-            if (prefs.getBoolean(PREF_KEY_MIGRATED, false)) return
-
-            try {
-                val tempPlainBackup = File(dbFile.parentFile, "kasa_plain_pre_encrypt.db")
-                if (dbFile.renameTo(tempPlainBackup)) {
-                    val plainDb = SQLiteDatabase.openDatabase(
-                        tempPlainBackup.absolutePath,
-                        "",
-                        null,
-                        SQLiteDatabase.OPEN_READWRITE
-                    )
-                    plainDb.rawExecSQL("ATTACH DATABASE '${dbFile.absolutePath}' AS encrypted KEY 'x\'$passphraseHex\'';")
-                    plainDb.rawExecSQL("SELECT sqlcipher_export('encrypted');")
-                    plainDb.rawExecSQL("DETACH DATABASE encrypted;")
-                    plainDb.close()
-
-                    tempPlainBackup.delete()
-                    File(tempPlainBackup.parentFile, "${tempPlainBackup.name}-shm").delete()
-                    File(tempPlainBackup.parentFile, "${tempPlainBackup.name}-wal").delete()
-
-                    prefs.edit().putBoolean(PREF_KEY_MIGRATED, true).commit()
-                }
-            } catch (e: Exception) {
-                CrashReporter.logBreadcrumb("KasaDatabase", "Database already encrypted or fresh install: ${e.message}")
-                prefs.edit().putBoolean(PREF_KEY_MIGRATED, true).commit()
-            }
         }
     }
 }

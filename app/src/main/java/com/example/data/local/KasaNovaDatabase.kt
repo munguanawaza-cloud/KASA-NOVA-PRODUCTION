@@ -153,7 +153,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "kasa_nova_db"
-                ).fallbackToDestructiveMigration(dropAllTables = true)
+                ) // No destructive fallback: never erase data on a schema change.
 
                 if (isSqlCipherAvailable) {
                     val bytes = com.example.core.DbSafety.getPassphraseBytes(context)
