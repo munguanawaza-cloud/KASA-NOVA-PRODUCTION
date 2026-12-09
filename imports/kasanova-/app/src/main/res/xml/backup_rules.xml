@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="database" path="kasa_nova_offline.db" />
+    <exclude domain="database" path="kasa_nova_offline.db-wal" />
+    <exclude domain="database" path="kasa_nova_offline.db-shm" />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="file" path="signatures/" />
+    <exclude domain="file" path="images/" />
+</full-backup-content>

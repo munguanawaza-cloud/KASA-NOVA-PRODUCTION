@@ -1,0 +1,1042 @@
+package com.example.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ai.AiLeadProfile
+import com.example.ai.AiQuickAction
+import com.example.ai.KasaAiManager
+import com.example.core.CrashReporter
+import com.example.data.InstallmentPaymentOutcome
+import com.example.data.KasaOfflineRepository
+import com.example.data.local.CurrencyCode
+import com.example.data.local.CustomerEntity
+import com.example.data.local.CustomerSource
+import com.example.data.local.ExpenseEntity
+import com.example.data.local.KasaDatabase
+import com.example.data.local.PaymentEntity
+import com.example.data.local.ProductEntity
+import com.example.data.local.SaleEntity
+import com.example.data.local.SaleType
+import com.example.data.sync.CashDropRecord
+import com.example.data.sync.ChatMessageRecord
+import com.example.data.sync.FirebaseSyncManager
+import com.example.scan.Confirmed
+import com.example.utils.TimeUtils
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class AiChatBubble(
+    val id: String,
+    val fromUser: Boolean,
+    val text: String
+)
+
+data class KasaUiState(
+    val language: AppLanguage = AppLanguage.FR,
+    val isDarkTheme: Boolean = true,
+    val customers: List<CustomerEntity> = emptyList(),
+    val products: List<ProductEntity> = emptyList(),
+    val sales: List<SaleEntity> = emptyList(),
+    val activeInstallments: List<SaleEntity> = emptyList(),
+    val payments: List<PaymentEntity> = emptyList(),
+    val expenses: List<ExpenseEntity> = emptyList(),
+    val cashDrops: List<CashDropRecord> = emptyList(),
+    val chatMessages: List<ChatMessageRecord> = emptyList(),
+    val todaySalesUsd: Double = 0.0,
+    val todaySalesCdf: Double = 0.0,
+    val todayCollectionsUsd: Double = 0.0,
+    val todayCollectionsCdf: Double = 0.0,
+    val overdueUsd: Double = 0.0,
+    val overdueCdf: Double = 0.0,
+    val netProfitUsd: Double = 0.0,
+    val netProfitCdf: Double = 0.0,
+    val salesBySource: Map<String, Int> = CustomerSource.ALL.associateWith { 0 },
+    val lowStockCount: Int = 0,
+    val unsyncedCount: Int = 0,
+    val isSyncing: Boolean = false,
+    val syncStatusMessage: String? = null,
+    val isOnline: Boolean = false,
+    val isFirebaseAvailable: Boolean = false,
+    val isCloudSignedIn: Boolean = false,
+    val bannerMessage: String? = null,
+    val greenToastMessage: String? = null,
+    val latestCashDropOtp: CashDropRecord? = null,
+    val latestCashDropPlainOtp: String? = null,
+    val userClaims: com.example.auth.UserClaims? = null,
+    val isPendingApproval: Boolean = false,
+    val isRefreshingClaims: Boolean = false,
+    val lastCreatedSale: SaleEntity? = null,
+    val aiMessages: List<AiChatBubble> = emptyList(),
+    val isAiGenerating: Boolean = false,
+    val aiError: String? = null,
+    val discoveredLeads: List<AiLeadProfile> = emptyList(),
+    val isSearchingLeads: Boolean = false,
+    val leadSearchError: String? = null,
+    val generatingPitchLeadIds: Set<String> = emptySet(),
+    val savedLeadIds: Set<String> = emptySet()
+)
+
+class KasaViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val localDb = KasaDatabase.getInstance(application)
+    private val syncManager = FirebaseSyncManager(application, localDb)
+    private val repository = KasaOfflineRepository(localDb, syncManager)
+    private val aiManager by lazy { KasaAiManager() }
+
+    private val _uiState = MutableStateFlow(KasaUiState(isOnline = repository.isOnline()))
+    val uiState: StateFlow<KasaUiState> = _uiState.asStateFlow()
+
+    private var cashDropStreamJob: Job? = null
+    private var chatStreamJob: Job? = null
+
+    init {
+        CrashReporter.setUserContext(
+            uid = null,
+            languageCode = _uiState.value.language.name,
+            isOnline = _uiState.value.isOnline
+        )
+        observeLocalLedgers()
+        observeCloudStreams()
+        refreshCloudStatus()
+    }
+
+    private fun observeLocalLedgers() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+            val baseStreams = combine(
+                repository.observeCustomers(),
+                repository.observeProducts(),
+                repository.observeSales(),
+                repository.observeActiveInstallments()
+            ) { customers, products, sales, installments ->
+                Quad(customers, products, sales, installments)
+            }
+
+            combine(
+                baseStreams,
+                repository.observePayments(),
+                repository.observeExpenses()
+            ) { quad, payments, expenses ->
+                val (customers, products, sales, installments) = quad
+                val today = TimeUtils.todayKey()
+
+                val todaySalesUsd = sales
+                    .filter { it.dayKey == today && it.currency == CurrencyCode.USD }
+                    .sumOf { it.totalPrice }
+                val todaySalesCdf = sales
+                    .filter { it.dayKey == today && it.currency == CurrencyCode.CDF }
+                    .sumOf { it.totalPrice }
+
+                val todayCollectionsUsd = payments
+                    .filter { it.dayKey == today && it.currency == CurrencyCode.USD }
+                    .sumOf { it.amount }
+                val todayCollectionsCdf = payments
+                    .filter { it.dayKey == today && it.currency == CurrencyCode.CDF }
+                    .sumOf { it.amount }
+
+                val overdueUsd = installments
+                    .filter { it.currency == CurrencyCode.USD }
+                    .sumOf { it.remainingAmount }
+                val overdueCdf = installments
+                    .filter { it.currency == CurrencyCode.CDF }
+                    .sumOf { it.remainingAmount }
+
+                val todayProfitUsd = sales
+                    .filter { it.dayKey == today && it.currency == CurrencyCode.USD }
+                    .sumOf { it.profitAmount }
+                val todayExpensesUsd = expenses
+                    .filter { it.dayKey == today && it.currency == CurrencyCode.USD }
+                    .sumOf { it.amount }
+
+                val todayProfitCdf = sales
+                    .filter { it.dayKey == today && it.currency == CurrencyCode.CDF }
+                    .sumOf { it.profitAmount }
+                val todayExpensesCdf = expenses
+                    .filter { it.dayKey == today && it.currency == CurrencyCode.CDF }
+                    .sumOf { it.amount }
+
+                val sourceMap = CustomerSource.ALL.associateWith { src ->
+                    sales.count { it.customerSource == src }
+                }
+
+                val unsynced = customers.count { !it.isSynced } +
+                    products.count { !it.isSynced } +
+                    sales.count { !it.isSynced } +
+                    payments.count { !it.isSynced } +
+                    expenses.count { !it.isSynced }
+
+                _uiState.value.copy(
+                    customers = customers,
+                    products = products,
+                    sales = sales,
+                    activeInstallments = installments,
+                    payments = payments,
+                    expenses = expenses,
+                    todaySalesUsd = todaySalesUsd,
+                    todaySalesCdf = todaySalesCdf,
+                    todayCollectionsUsd = todayCollectionsUsd,
+                    todayCollectionsCdf = todayCollectionsCdf,
+                    overdueUsd = overdueUsd,
+                    overdueCdf = overdueCdf,
+                    netProfitUsd = todayProfitUsd - todayExpensesUsd,
+                    netProfitCdf = todayProfitCdf - todayExpensesCdf,
+                    salesBySource = sourceMap,
+                    lowStockCount = products.count { it.isLowStock },
+                    unsyncedCount = unsynced,
+                    isOnline = repository.isOnline()
+                )
+            }.catch { err ->
+                CrashReporter.recordNonFatal("KasaViewModel", "Local ledger observation error", err)
+            }.collect { updated ->
+                _uiState.value = updated
+            }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "Failed observing local ledgers", e)
+            }
+        }
+    }
+
+    private fun observeCloudStreams() {
+        cashDropStreamJob?.cancel()
+        cashDropStreamJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repository.observeCashDrops()
+                    .catch { err -> CrashReporter.logBreadcrumb("KasaViewModel", "Cloud cash drops skipped: ${err.message}") }
+                    .collect { drops ->
+                        _uiState.update { it.copy(cashDrops = drops) }
+                    }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "Cloud cash drops stream error", e)
+            }
+        }
+        chatStreamJob?.cancel()
+        chatStreamJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                combine(
+                    repository.observeChatMessages()
+                        .catch { emit(emptyList()) },
+                    repository.observeLocalChatMessages()
+                ) { remote, local ->
+                    if (remote.isNotEmpty()) {
+                        remote
+                    } else {
+                        local.map {
+                            ChatMessageRecord(
+                                id = it.remoteId,
+                                senderRole = it.senderRole,
+                                senderName = it.senderName,
+                                text = it.text,
+                                createdAtMillis = it.createdAt
+                            )
+                        }
+                    }
+                }
+                    .catch { err -> CrashReporter.logBreadcrumb("KasaViewModel", "Chat stream skipped: ${err.message}") }
+                    .collect { messages ->
+                        _uiState.update { it.copy(chatMessages = messages) }
+                    }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "Cloud chat stream error", e)
+            }
+        }
+    }
+
+    fun refreshAfterSignIn() {
+        refreshCloudStatus()
+        refreshUserClaims()
+    }
+
+    fun refreshUserClaims() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshingClaims = true) }
+            val claims = com.example.auth.UserClaimsManager.refreshClaims()
+            val isPending = claims != null && claims.isPendingApproval
+            _uiState.update {
+                it.copy(
+                    userClaims = claims,
+                    isPendingApproval = isPending,
+                    isRefreshingClaims = false,
+                    isCloudSignedIn = claims != null
+                )
+            }
+            if (claims != null && !claims.isPendingApproval) {
+                observeCloudStreams()
+            }
+        }
+    }
+
+    fun dismissPendingApproval() {
+        _uiState.update { it.copy(isPendingApproval = false) }
+    }
+
+    fun refreshConnectivity() {
+        refreshCloudStatus()
+    }
+
+    fun refreshCloudStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val online = repository.isOnline()
+            val firebaseAvailable = repository.isFirebaseAvailable()
+            val cloudSignedIn = if (firebaseAvailable) repository.isCloudSignedIn() else false
+            _uiState.update {
+                it.copy(
+                    isOnline = online,
+                    isFirebaseAvailable = firebaseAvailable,
+                    isCloudSignedIn = cloudSignedIn
+                )
+            }
+            CrashReporter.setUserContext(uid = null, isOnline = online)
+        }
+    }
+
+    fun showBanner(message: String) {
+        if (message.isNotBlank()) {
+            _uiState.update { it.copy(bannerMessage = message) }
+        }
+    }
+
+    fun toggleLanguage() {
+        _uiState.update {
+            val next = if (it.language == AppLanguage.FR) AppLanguage.AR else AppLanguage.FR
+            CrashReporter.setUserContext(uid = null, languageCode = next.name)
+            it.copy(language = next)
+        }
+    }
+
+    fun toggleTheme() {
+        _uiState.update { it.copy(isDarkTheme = !it.isDarkTheme) }
+    }
+
+    fun clearBanner() {
+        _uiState.update { it.copy(bannerMessage = null) }
+    }
+
+    fun clearGreenToast() {
+        _uiState.update { it.copy(greenToastMessage = null) }
+    }
+
+    fun seedSampleData() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repository.seedKolweziSampleData()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "seedSampleData failed", e)
+                _uiState.update {
+                    it.copy(bannerMessage = e.localizedMessage ?: "Failed to load sample data")
+                }
+            }
+        }
+    }
+
+    fun syncToCloud() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val strings = if (_uiState.value.language == AppLanguage.FR) FrenchStrings else ArabicStrings
+            _uiState.update {
+                it.copy(
+                    isSyncing = true,
+                    syncStatusMessage = strings.modeSyncing,
+                    bannerMessage = null,
+                    isOnline = repository.isOnline()
+                )
+            }
+            try {
+                val appContext = getApplication<Application>()
+                val request = com.example.data.sync.SyncWorker.enqueueImmediate(appContext)
+                val workManager = androidx.work.WorkManager.getInstance(appContext)
+
+                val finalState = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+                    workManager.getWorkInfoByIdFlow(request.id).firstOrNull { info ->
+                        info != null && (
+                            info.state == androidx.work.WorkInfo.State.SUCCEEDED ||
+                                info.state == androidx.work.WorkInfo.State.FAILED ||
+                                info.state == androidx.work.WorkInfo.State.CANCELLED ||
+                                (info.state == androidx.work.WorkInfo.State.ENQUEUED && info.runAttemptCount > 0)
+                            )
+                    }
+                }
+
+                val firebaseAvailable = repository.isFirebaseAvailable()
+                val cloudSignedIn = if (firebaseAvailable) repository.isCloudSignedIn() else false
+                val currentStrings = if (_uiState.value.language == AppLanguage.FR) FrenchStrings else ArabicStrings
+
+                if (finalState?.state == androidx.work.WorkInfo.State.SUCCEEDED) {
+                    val count = finalState?.outputData?.getInt(com.example.data.sync.SyncWorker.KEY_SYNCED_COUNT, 0) ?: 0
+                    _uiState.update {
+                        it.copy(
+                            isSyncing = false,
+                            isFirebaseAvailable = firebaseAvailable,
+                            isCloudSignedIn = cloudSignedIn,
+                            syncStatusMessage = currentStrings.syncComplete,
+                            bannerMessage = if (count > 0) "${currentStrings.syncComplete} ($count)" else currentStrings.syncComplete
+                        )
+                    }
+                } else {
+                    val errorMsg = com.example.data.sync.SyncWorker.lastSyncError
+                        ?: repository.syncNow().exceptionOrNull()?.localizedMessage
+                        ?: "Sync error"
+                    _uiState.update {
+                        it.copy(
+                            isSyncing = false,
+                            isFirebaseAvailable = firebaseAvailable,
+                            isCloudSignedIn = cloudSignedIn,
+                            syncStatusMessage = errorMsg,
+                            bannerMessage = errorMsg
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "syncToCloud failed", e)
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        syncStatusMessage = e.localizedMessage ?: "Sync unavailable",
+                        bannerMessage = e.localizedMessage ?: "Sync unavailable"
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveCustomer(
+        id: Long = 0L,
+        name: String,
+        phone: String,
+        address: String,
+        gpsLat: Double,
+        gpsLng: Double,
+        source: String,
+        loyaltyPoints: Int = 0
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repository.saveCustomer(
+                    CustomerEntity(
+                        id = id,
+                        name = name.trim(),
+                        phone = phone.trim(),
+                        address = address.trim(),
+                        gpsLat = gpsLat,
+                        gpsLng = gpsLng,
+                        source = source,
+                        loyaltyPoints = loyaltyPoints
+                    )
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "saveCustomer failed", e)
+                showBanner(e.localizedMessage ?: "Failed to save customer")
+            }
+        }
+    }
+
+    fun saveProduct(
+        id: Long = 0L,
+        name: String,
+        category: String,
+        costUsd: Double,
+        costCdf: Double,
+        priceUsd: Double,
+        priceCdf: Double,
+        stockQuantity: Int,
+        videoUrl: String
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repository.saveProduct(
+                    ProductEntity(
+                        id = id,
+                        name = name.trim(),
+                        category = category,
+                        costUsd = costUsd,
+                        costCdf = costCdf,
+                        priceUsd = priceUsd,
+                        priceCdf = priceCdf,
+                        stockQuantity = stockQuantity.coerceAtLeast(0),
+                        videoUrl = videoUrl.trim()
+                    )
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "saveProduct failed", e)
+                showBanner(e.localizedMessage ?: "Failed to save product")
+            }
+        }
+    }
+
+    fun adjustStock(product: ProductEntity, delta: Int) {
+        val nextQty = (product.stockQuantity + delta).coerceAtLeast(0)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repository.saveProduct(product.copy(stockQuantity = nextQty))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "adjustStock failed", e)
+                showBanner(e.localizedMessage ?: "Failed to update stock")
+            }
+        }
+    }
+
+    fun createSale(
+        customer: CustomerEntity,
+        product: ProductEntity,
+        quantity: Int,
+        saleType: String,
+        currency: String,
+        paidAmountInput: Double,
+        dueDaysAhead: Int,
+        signaturePath: String,
+        isGiveawayEntry: Boolean,
+        installmentMonths: Int = 3,
+        marketingSource: String = "",
+        onSuccess: (SaleEntity) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            try {
+                val dueMillis = if (saleType == SaleType.INSTALLMENT) {
+                    TimeUtils.defaultDueDateMillis(daysAhead = dueDaysAhead.coerceAtLeast(1))
+                } else {
+                    0L
+                }
+                val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    repository.createSale(
+                        customer = customer,
+                        product = product,
+                        quantity = quantity,
+                        saleType = saleType,
+                        currency = currency,
+                        paidAmountInput = paidAmountInput,
+                        dueDateMillis = dueMillis,
+                        signaturePath = signaturePath,
+                        isGiveawayEntry = isGiveawayEntry,
+                        installmentMonths = installmentMonths,
+                        marketingSource = marketingSource.ifBlank { customer.source }
+                    )
+                }
+                result.fold(
+                    onSuccess = { sale ->
+                        _uiState.update { it.copy(lastCreatedSale = sale) }
+                        onSuccess(sale)
+                    },
+                    onFailure = { err ->
+                        onError(err.localizedMessage ?: "Sale blocked")
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "createSale failed", e)
+                onError(e.localizedMessage ?: "Sale blocked")
+            }
+        }
+    }
+
+    fun createSale(
+        customer: CustomerEntity,
+        product: ProductEntity,
+        quantity: Int,
+        saleType: String,
+        currency: String,
+        paidAmountInput: Double,
+        dueDaysAhead: Int,
+        signaturePath: String,
+        isGiveawayEntry: Boolean,
+        onSuccess: (SaleEntity) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        createSale(
+            customer = customer,
+            product = product,
+            quantity = quantity,
+            saleType = saleType,
+            currency = currency,
+            paidAmountInput = paidAmountInput,
+            dueDaysAhead = dueDaysAhead,
+            signaturePath = signaturePath,
+            isGiveawayEntry = isGiveawayEntry,
+            installmentMonths = 3,
+            marketingSource = customer.source,
+            onSuccess = onSuccess,
+            onError = onError
+        )
+    }
+
+    fun recordScannedSales(
+        confirmed: List<Confirmed>,
+        currency: String,
+        customerId: Long?,
+        onDone: (recordedCount: Int, errors: List<String>) -> Unit
+    ) {
+        if (confirmed.isEmpty()) {
+            onDone(0, emptyList())
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val (recordedCount, errors) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    val stateSnap = _uiState.value
+                    var targetCustomer = stateSnap.customers.find { it.id == customerId }
+                        ?: stateSnap.customers.firstOrNull()
+                    if (targetCustomer == null) {
+                        val fallbackId = repository.saveCustomer(
+                            CustomerEntity(
+                                name = "Client Comptoir",
+                                phone = "",
+                                address = "Kolwezi",
+                                source = CustomerSource.REFERRAL
+                            )
+                        )
+                        targetCustomer = repository.getCustomerById(fallbackId)
+                    }
+                    if (targetCustomer == null) {
+                        return@withContext 0 to listOf("Aucun client disponible")
+                    }
+
+                    var count = 0
+                    val failures = mutableListOf<String>()
+                    for (item in confirmed) {
+                        val product = stateSnap.products.find { it.id == item.productId }
+                        if (product == null) {
+                            failures += "Produit #${item.productId} introuvable"
+                            continue
+                        }
+                        val qtyInt = kotlin.math.round(item.qty).toInt().coerceAtLeast(1)
+                        val effectiveProduct = if (item.price > 0.0) {
+                            if (currency == CurrencyCode.USD) product.copy(priceUsd = item.price)
+                            else product.copy(priceCdf = item.price)
+                        } else {
+                            product
+                        }
+                        val res = repository.createSale(
+                            customer = targetCustomer,
+                            product = effectiveProduct,
+                            quantity = qtyInt,
+                            saleType = SaleType.CASH,
+                            currency = currency,
+                            paidAmountInput = effectiveProduct.unitPrice(currency) * qtyInt
+                        )
+                        res.fold(
+                            onSuccess = { sale ->
+                                count++
+                                _uiState.update { it.copy(lastCreatedSale = sale) }
+                            },
+                            onFailure = { err ->
+                                failures += "${product.name}: ${err.localizedMessage ?: "Erreur"}"
+                            }
+                        )
+                    }
+                    count to failures
+                }
+
+                val isArabic = _uiState.value.language == AppLanguage.AR
+                if (recordedCount > 0) {
+                    val toast = if (isArabic) {
+                        "تم تسجيل $recordedCount عمليات بيع من الفاتورة ($currency)"
+                    } else {
+                        "$recordedCount ventes enregistrées depuis le rapport ($currency)"
+                    }
+                    _uiState.update { it.copy(greenToastMessage = toast) }
+                }
+                if (errors.isNotEmpty()) {
+                    showBanner(errors.joinToString(" · "))
+                }
+                onDone(recordedCount, errors)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "recordScannedSales failed", e)
+                val msg = e.localizedMessage ?: "Scan save error"
+                showBanner(msg)
+                onDone(0, listOf(msg))
+            }
+        }
+    }
+
+    fun receiveInstallmentPayment(
+        sale: SaleEntity,
+        amount: Double,
+        onSuccess: (InstallmentPaymentOutcome) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            try {
+                val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    repository.receiveInstallmentPayment(sale, amount)
+                }
+                result.fold(
+                    onSuccess = { outcome ->
+                        if (outcome.earlyBirdApplied) {
+                            val strings = if (_uiState.value.language == AppLanguage.FR) {
+                                FrenchStrings
+                            } else {
+                                ArabicStrings
+                            }
+                            _uiState.update { it.copy(greenToastMessage = strings.earlyBirdToast) }
+                        }
+                        onSuccess(outcome)
+                    },
+                    onFailure = { err ->
+                        onError(err.localizedMessage ?: "Payment failed")
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "receiveInstallmentPayment failed", e)
+                onError(e.localizedMessage ?: "Payment failed")
+            }
+        }
+    }
+
+    fun addExpense(title: String, amount: Double, currency: String) {
+        if (title.isBlank() || amount <= 0.0) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repository.addExpense(title, amount, currency)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "addExpense failed", e)
+                showBanner(e.localizedMessage ?: "Failed to record expense")
+            }
+        }
+    }
+
+    fun createCashDrop(amount: Double, currency: String, agentName: String, note: String) {
+        if (amount <= 0.0) return
+        viewModelScope.launch {
+            try {
+                val result = repository.createCashDrop(amount, currency, agentName, note)
+                result.fold(
+                    onSuccess = { res ->
+                        _uiState.update {
+                            it.copy(
+                                latestCashDropPlainOtp = res.plainOtp,
+                                bannerMessage = "Dépôt créé. Code OTP : ${res.plainOtp} (Validité 5 min)"
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        _uiState.update { it.copy(bannerMessage = err.message ?: "Erreur versement") }
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "createCashDrop failed", e)
+                showBanner(e.localizedMessage ?: "Erreur création versement")
+            }
+        }
+    }
+
+    fun confirmCashDropOtp(drop: CashDropRecord, enteredOtp: String) {
+        viewModelScope.launch {
+            try {
+                val strings = if (_uiState.value.language == AppLanguage.FR) FrenchStrings else ArabicStrings
+                val result = repository.confirmCashDropWithOtp(drop.id, enteredOtp)
+                result.fold(
+                    onSuccess = {
+                        _uiState.update { it.copy(greenToastMessage = strings.otpConfirmedSuccess, bannerMessage = null) }
+                    },
+                    onFailure = { err ->
+                        _uiState.update { it.copy(bannerMessage = err.message ?: strings.otpInvalidError) }
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "confirmCashDropOtp failed", e)
+                showBanner(e.localizedMessage ?: "Échec validation OTP")
+            }
+        }
+    }
+
+    fun sendChatMessage(senderRole: String, senderName: String, text: String) {
+        if (text.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val res = repository.sendChatMessage(senderRole, senderName, text)
+                res.onFailure { err ->
+                    _uiState.update { it.copy(bannerMessage = err.localizedMessage ?: "Chat send error") }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "sendChatMessage failed", e)
+                showBanner(e.localizedMessage ?: "Chat send error")
+            }
+        }
+    }
+
+    fun analyzeTodayWithAi() {
+        runAiQuickAction(AiQuickAction.DAILY_TARGET_LIQUIDITY)
+    }
+
+    fun runAiQuickAction(action: AiQuickAction, targetProduct: ProductEntity? = null) {
+        val isFrench = _uiState.value.language == AppLanguage.FR
+        val prompt = when (action) {
+            AiQuickAction.DAILY_TARGET_LIQUIDITY -> if (isFrench) {
+                "Analyse le bilan du jour séparément en USD et CDF, évalue l'atteinte de l'objectif net de 50 USD/jour et donne 3 actions de liquidité."
+            } else {
+                "حلّل بيانات اليوم مع فصل تام بين USD و CDF، وقيّم مدى اقترابنا من هدف 50 USD صافي ربح يومي مع 3 توصيات عملية للسيولة."
+            }
+            AiQuickAction.COLLECTIONS_PRIORITY -> if (isFrench) {
+                "Classe les clients ayant des crédits actifs par priorité de recouvrement pour demain, et rédige un court message WhatsApp professionnel (FR + AR) pour le premier client."
+            } else {
+                "رتّب العملاء أصحاب الأقساط النشطة حسب أولوية التحصيل لغداً، وصغ رسالة واتساب مهذبة بالفرنسية والعربية لأول عميل."
+            }
+            AiQuickAction.SALES_OFFER_COMPOSER -> {
+                val productLabel = targetProduct?.let {
+                    "${it.name} (${it.category}) — ${it.priceUsd} USD / ${it.priceCdf.toInt()} CDF"
+                } ?: "nos meilleurs produits Cuisine, Beauté & Maison"
+                if (isFrench) {
+                    "Rédige une offre commerciale percutante en Français et en Arabe (prête à copier sur WhatsApp et TikTok) pour : $productLabel, en mentionnant la disponibilité à Kolwezi et la tombola client."
+                } else {
+                    "صغ عرض بيع جذاب وجاهز للنشر على واتساب وتيك توك باللغتين العربية والفرنسية للمنتج: $productLabel، مع ذكر التوفر في كولويزي وفرصة سحب الجوائز."
+                }
+            }
+            AiQuickAction.RESTOCK_ADVISOR -> if (isFrench) {
+                "Analyse les articles en alerte stock bas (< 5 unités) dans Cuisine, Beauté et Maison, et recommande l'ordre de réapprovisionnement sans mélanger USD et CDF."
+            } else {
+                "حلّل المنتجات منخفضة المخزون (< 5 وحدات) في أقسام المطبخ والجمال والمنزل، واقترح خطة إعادة التزويد ذات الأولوية مع فصل USD و CDF."
+            }
+        }
+        askAi(prompt)
+    }
+
+    fun askAi(prompt: String) {
+        val trimmed = prompt.trim()
+        if (trimmed.isEmpty() || _uiState.value.isAiGenerating) return
+
+        val strings = if (_uiState.value.language == AppLanguage.FR) FrenchStrings else ArabicStrings
+        if (!repository.isOnline()) {
+            _uiState.update { it.copy(isOnline = false, aiError = strings.aiOfflineError) }
+            return
+        }
+
+        val userBubble = AiChatBubble(
+            id = "u_${System.currentTimeMillis()}",
+            fromUser = true,
+            text = trimmed
+        )
+        val assistantId = "ai_${System.currentTimeMillis() + 1}"
+        _uiState.update {
+            it.copy(
+                isOnline = true,
+                aiError = null,
+                isAiGenerating = true,
+                aiMessages = it.aiMessages + userBubble + AiChatBubble(assistantId, false, "")
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val snapshot = repository.getTodayContextForAi()
+                val stateSnapshot = _uiState.value
+                val builder = StringBuilder()
+                aiManager.streamAnalysis(
+                    userPrompt = trimmed,
+                    snapshot = snapshot,
+                    activeInstallmentsUsd = stateSnapshot.overdueUsd,
+                    activeInstallmentsCdf = stateSnapshot.overdueCdf,
+                    lowStockProducts = stateSnapshot.products.filter { it.isLowStock },
+                    activeInstallments = stateSnapshot.activeInstallments,
+                    catalogProducts = stateSnapshot.products
+                ).collect { chunk ->
+                    builder.append(chunk)
+                    val textSoFar = builder.toString()
+                    _uiState.update { state ->
+                        state.copy(
+                            aiMessages = state.aiMessages.map { bubble ->
+                                if (bubble.id == assistantId) bubble.copy(text = textSoFar) else bubble
+                            }
+                        )
+                    }
+                }
+                _uiState.update { it.copy(isAiGenerating = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "askAi failed", e)
+                _uiState.update { state ->
+                    state.copy(
+                        isAiGenerating = false,
+                        aiError = e.localizedMessage ?: strings.aiOfflineError,
+                        aiMessages = state.aiMessages.filterNot { it.id == assistantId && it.text.isBlank() }
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun getCustomerForSale(customerId: Long): CustomerEntity? = repository.getCustomerById(customerId)
+
+    fun searchHighIntentLeads(
+        targetArea: String,
+        productInterest: String,
+        budgetCapability: String
+    ) {
+        val cleanArea = targetArea.trim()
+        val cleanInterest = productInterest.trim()
+        val cleanBudget = budgetCapability.trim()
+        if (cleanArea.isEmpty() || cleanInterest.isEmpty() || _uiState.value.isSearchingLeads) return
+
+        val strings = if (_uiState.value.language == AppLanguage.FR) FrenchStrings else ArabicStrings
+        if (!repository.isOnline()) {
+            _uiState.update { it.copy(isOnline = false, leadSearchError = strings.aiOfflineError) }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                isOnline = true,
+                isSearchingLeads = true,
+                leadSearchError = null
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val leads = aiManager.findHighIntentLeads(
+                    targetArea = cleanArea,
+                    productInterest = cleanInterest,
+                    budgetCapability = cleanBudget.ifBlank { "Flexible installment plan" }
+                )
+                _uiState.update {
+                    it.copy(
+                        isSearchingLeads = false,
+                        discoveredLeads = leads,
+                        savedLeadIds = emptySet()
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                CrashReporter.recordNonFatal("KasaViewModel", "Lead search timed out", e)
+                _uiState.update {
+                    it.copy(
+                        isSearchingLeads = false,
+                        leadSearchError = "Lead search timed out. Please retry."
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "Lead search failed", e)
+                _uiState.update {
+                    it.copy(
+                        isSearchingLeads = false,
+                        leadSearchError = e.localizedMessage ?: strings.aiOfflineError
+                    )
+                }
+            }
+        }
+    }
+
+    fun generateSwahiliPitchForLead(leadId: String) {
+        val lead = _uiState.value.discoveredLeads.find { it.id == leadId } ?: return
+        if (leadId in _uiState.value.generatingPitchLeadIds) return
+
+        val strings = if (_uiState.value.language == AppLanguage.FR) FrenchStrings else ArabicStrings
+        if (!repository.isOnline()) {
+            _uiState.update { it.copy(isOnline = false, leadSearchError = strings.aiOfflineError) }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                generatingPitchLeadIds = it.generatingPitchLeadIds + leadId,
+                leadSearchError = null
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val pitch = aiManager.generateSwahiliPitch(lead)
+                _uiState.update { state ->
+                    state.copy(
+                        generatingPitchLeadIds = state.generatingPitchLeadIds - leadId,
+                        discoveredLeads = state.discoveredLeads.map { item ->
+                            if (item.id == leadId) item.copy(swahiliPitch = pitch) else item
+                        }
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                CrashReporter.recordNonFatal("KasaViewModel", "Swahili pitch timed out", e)
+                _uiState.update {
+                    it.copy(
+                        generatingPitchLeadIds = it.generatingPitchLeadIds - leadId,
+                        leadSearchError = "Pitch generation timed out. Please retry."
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "Swahili pitch failed", e)
+                _uiState.update {
+                    it.copy(
+                        generatingPitchLeadIds = it.generatingPitchLeadIds - leadId,
+                        leadSearchError = e.localizedMessage ?: strings.aiOfflineError
+                    )
+                }
+            }
+        }
+    }
+
+    fun savePotentialLead(lead: AiLeadProfile) {
+        if (lead.id in _uiState.value.savedLeadIds) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repository.savePotentialLead(
+                    name = lead.name,
+                    phone = lead.phone,
+                    address = "${lead.neighborhood}, Kolwezi (${lead.productInterest})",
+                    gpsLat = lead.gpsLat,
+                    gpsLng = lead.gpsLng,
+                    source = lead.source
+                )
+                val isArabic = _uiState.value.language == AppLanguage.AR
+                val msg = if (isArabic) {
+                    "تم حفظ ${lead.name} في قاعدة البيانات (POTENTIAL)"
+                } else {
+                    "${lead.name} enregistré dans Room (POTENTIAL)"
+                }
+                _uiState.update {
+                    it.copy(
+                        savedLeadIds = it.savedLeadIds + lead.id,
+                        greenToastMessage = msg
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CrashReporter.recordNonFatal("KasaViewModel", "savePotentialLead failed", e)
+                showBanner(e.localizedMessage ?: "Failed to save lead")
+            }
+        }
+    }
+
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+}

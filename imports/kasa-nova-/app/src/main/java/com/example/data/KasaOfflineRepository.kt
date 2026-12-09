@@ -1,0 +1,771 @@
+package com.example.data
+
+import com.example.data.local.ChatEntity
+import com.example.data.local.CurrencyCode
+import com.example.data.local.CurrencyExchangeEntity
+import com.example.data.local.CurrencyType
+import com.example.data.local.CustomerEntity
+import com.example.data.local.CustomerSource
+import com.example.data.local.CustomerStatus
+import com.example.data.local.ExpenseCategory
+import com.example.data.local.ExpenseEntity
+import com.example.data.local.InstallmentScheduleEntity
+import com.example.data.local.KasaDatabase
+import com.example.data.local.PaymentChannel
+import com.example.data.local.PaymentEntity
+import com.example.data.local.ProductCategory
+import com.example.data.local.ProductEntity
+import com.example.data.local.SaleEntity
+import com.example.data.local.SaleType
+import com.example.data.local.StockMovementEntity
+import com.example.data.local.StockMovementReason
+import com.example.data.sync.CashDropRecord
+import com.example.data.sync.ChatMessageRecord
+import com.example.data.sync.FirebaseSyncManager
+import com.example.data.sync.SyncReport
+import com.example.utils.OperationalAnalytics
+import com.example.utils.TimeUtils
+import kotlinx.coroutines.flow.Flow
+import kotlin.math.abs
+
+data class InstallmentPaymentOutcome(
+    val updatedSale: SaleEntity,
+    val netCashPaid: Double,
+    val discountApplied: Double,
+    val earlyBirdApplied: Boolean,
+    val loyaltyPointsAwarded: Int,
+    val createdPayment: PaymentEntity? = null
+)
+
+class KasaOfflineRepository(
+    private val localDb: KasaDatabase,
+    private val syncManager: FirebaseSyncManager
+) {
+    fun observeCustomers(): Flow<List<CustomerEntity>> = localDb.customerDao().observeAll()
+    suspend fun getPotentialLeads(): List<CustomerEntity> = localDb.customerDao().getPotentialLeads()
+    fun observeProducts(): Flow<List<ProductEntity>> = localDb.productDao().observeAll()
+    fun observeSales(): Flow<List<SaleEntity>> = localDb.saleDao().observeAll()
+    fun observeActiveInstallments(): Flow<List<SaleEntity>> = localDb.saleDao().observeActiveInstallments()
+    fun observePayments(): Flow<List<PaymentEntity>> = localDb.paymentDao().observeAll()
+    fun observeExpenses(): Flow<List<ExpenseEntity>> = localDb.expenseDao().observeAll()
+    fun observeStockMovements(): Flow<List<StockMovementEntity>> = localDb.stockMovementDao().observeAll()
+    fun observeStockMovementsForProduct(productId: Long): Flow<List<StockMovementEntity>> =
+        localDb.stockMovementDao().observeForProduct(productId)
+    fun observeInstallmentSchedules(): Flow<List<InstallmentScheduleEntity>> =
+        localDb.installmentScheduleDao().observeAll()
+    fun observeInstallmentSchedulesForSale(saleId: Long): Flow<List<InstallmentScheduleEntity>> =
+        localDb.installmentScheduleDao().observeForSale(saleId)
+    fun observeCurrencyExchanges(): Flow<List<CurrencyExchangeEntity>> =
+        localDb.currencyExchangeDao().observeAll()
+
+    fun observeCashDrops(): Flow<List<CashDropRecord>> = syncManager.observeCashDrops()
+    fun observeChatMessages(): Flow<List<ChatMessageRecord>> = syncManager.observeChatMessages()
+    fun observeLocalChatMessages(): Flow<List<ChatEntity>> = localDb.chatDao().observeAll()
+
+    fun isOnline(): Boolean = syncManager.isOnline()
+    fun isFirebaseAvailable(): Boolean = syncManager.isFirebaseAvailable()
+    fun isCloudSignedIn(): Boolean = syncManager.isCloudSignedIn()
+
+    suspend fun syncNow(): Result<SyncReport> = syncManager.syncPendingData()
+
+    suspend fun createCashDrop(
+        amount: Double,
+        currency: String,
+        agentName: String,
+        note: String
+    ): Result<com.example.data.sync.CashDropCreationResult> = syncManager.createCashDrop(amount, currency, agentName, note)
+
+    suspend fun confirmCashDropWithOtp(dropId: String, enteredOtp: String): Result<Unit> =
+        syncManager.confirmCashDropWithOtp(dropId, enteredOtp)
+
+    suspend fun sendChatMessage(senderRole: String, senderName: String, text: String): Result<Unit> {
+        val cleanText = text.trim()
+        val now = TimeUtils.nowMillis()
+        val res = syncManager.sendChatMessage(senderRole, senderName, cleanText)
+        localDb.chatDao().insert(
+            ChatEntity(
+                remoteId = "local_$now",
+                senderRole = senderRole,
+                senderName = senderName,
+                text = cleanText,
+                createdAt = now,
+                isSynced = res.isSuccess
+            )
+        )
+        return res
+    }
+
+    suspend fun saveCustomer(customer: CustomerEntity): Long {
+        val now = TimeUtils.nowMillis()
+        val resolvedZone = customer.zone.ifBlank { OperationalAnalytics.extractCustomerZone(customer.address) }
+        val row = customer.copy(
+            name = customer.name.trim(),
+            phone = customer.phone.trim(),
+            address = customer.address.trim(),
+            zone = resolvedZone,
+            notes = customer.notes.trim(),
+            createdAt = if (customer.createdAt > 0L) customer.createdAt else now,
+            isSynced = false,
+            updatedAt = now
+        )
+        return if (row.id == 0L) {
+            localDb.customerDao().insert(row)
+        } else {
+            localDb.customerDao().update(row)
+            row.id
+        }
+    }
+
+    suspend fun savePotentialLead(
+        name: String,
+        phone: String,
+        address: String,
+        gpsLat: Double,
+        gpsLng: Double,
+        source: String
+    ): Long {
+        val now = TimeUtils.nowMillis()
+        val cleanName = name.trim()
+        val cleanPhone = phone.trim()
+        val normalizedPhone = cleanPhone.filter { it.isDigit() }
+        val normalizedName = cleanName.lowercase()
+
+        val existing = localDb.customerDao().getAllNow().firstOrNull { current ->
+            val existingDigits = current.phone.filter { it.isDigit() }
+            val phoneMatch = normalizedPhone.length >= 6 && existingDigits.length >= 6 &&
+                (existingDigits == normalizedPhone || existingDigits.endsWith(normalizedPhone.takeLast(9)) || normalizedPhone.endsWith(existingDigits.takeLast(9)))
+            val nameMatch = current.name.trim().lowercase() == normalizedName && normalizedName.isNotBlank()
+            phoneMatch || nameMatch
+        }
+        if (existing != null) {
+            return existing.id
+        }
+
+        val resolvedZone = OperationalAnalytics.extractCustomerZone(address)
+        return localDb.customerDao().insert(
+            CustomerEntity(
+                name = cleanName,
+                phone = cleanPhone,
+                address = address.trim(),
+                gpsLat = gpsLat,
+                gpsLng = gpsLng,
+                source = source,
+                status = CustomerStatus.POTENTIAL,
+                loyaltyPoints = 0,
+                zone = resolvedZone,
+                createdAt = now,
+                isSynced = false,
+                updatedAt = now
+            )
+        )
+    }
+
+    suspend fun saveProduct(product: ProductEntity): Long {
+        val now = TimeUtils.nowMillis()
+        val previous = if (product.id > 0L) localDb.productDao().getById(product.id) else null
+        val row = product.copy(
+            name = product.name.trim(),
+            sku = product.sku.trim(),
+            createdAt = if (product.createdAt > 0L) product.createdAt else (previous?.createdAt?.takeIf { it > 0L } ?: now),
+            isSynced = false,
+            updatedAt = now
+        )
+        return if (row.id == 0L) {
+            val id = localDb.productDao().insert(row)
+            if (row.stockQuantity > 0) {
+                localDb.stockMovementDao().insert(
+                    StockMovementEntity(
+                        productId = id,
+                        productName = row.name,
+                        delta = row.stockQuantity,
+                        quantityBefore = 0,
+                        quantityAfter = row.stockQuantity,
+                        reason = StockMovementReason.RESTOCK,
+                        note = "Stock initial produit",
+                        createdAt = now,
+                        isSynced = false
+                    )
+                )
+            }
+            id
+        } else {
+            localDb.productDao().update(row)
+            if (previous != null && previous.stockQuantity != row.stockQuantity) {
+                val delta = row.stockQuantity - previous.stockQuantity
+                localDb.stockMovementDao().insert(
+                    StockMovementEntity(
+                        productId = row.id,
+                        productName = row.name,
+                        delta = delta,
+                        quantityBefore = previous.stockQuantity,
+                        quantityAfter = row.stockQuantity,
+                        reason = if (delta > 0) StockMovementReason.RESTOCK else StockMovementReason.ADJUSTMENT,
+                        note = "Mise à jour inventaire",
+                        createdAt = now,
+                        isSynced = false
+                    )
+                )
+            }
+            row.id
+        }
+    }
+
+    suspend fun createSale(
+        customer: CustomerEntity,
+        product: ProductEntity,
+        quantity: Int,
+        saleType: String,
+        currency: String,
+        paidAmountInput: Double,
+        dueDateMillis: Long = TimeUtils.defaultDueDateMillis(),
+        signaturePath: String = "",
+        isGiveawayEntry: Boolean = false,
+        installmentCount: Int = 1
+    ): Result<SaleEntity> {
+        return try {
+            require(quantity > 0) { "La quantité doit être positive" }
+            require(saleType == SaleType.CASH || saleType == SaleType.INSTALLMENT) {
+                "Type de vente invalide"
+            }
+            require(currency == CurrencyCode.USD || currency == CurrencyCode.CDF) {
+                "Devise invalide : seules USD et CDF sont autorisées"
+            }
+            require(paidAmountInput.isFinite()) { "Montant payé invalide" }
+            if (saleType == SaleType.INSTALLMENT) {
+                require(paidAmountInput >= 0.0) { "Le montant initial payé ne peut pas être négatif" }
+            }
+            val freshProduct = localDb.productDao().getById(product.id) ?: product
+            require(freshProduct.stockQuantity >= quantity) { "Stock insuffisant (${freshProduct.stockQuantity} disponible)" }
+
+            val isInstallment = saleType == SaleType.INSTALLMENT
+            val unitPrice = freshProduct.unitPrice(currency, isInstallment = isInstallment)
+            val unitCost = freshProduct.unitCost(currency)
+            val totalPrice = unitPrice * quantity
+            val profitAmount = (unitPrice - unitCost) * quantity
+            require(profitAmount >= 0.0) { "Marge négative bloquée : le prix de vente est inférieur au coût" }
+
+            val paidAmount = if (saleType == SaleType.CASH) {
+                totalPrice
+            } else {
+                paidAmountInput.coerceIn(0.0, totalPrice)
+            }
+            val remainingAmount = (totalPrice - paidAmount).coerceAtLeast(0.0)
+            val now = TimeUtils.nowMillis()
+            val dayKey = TimeUtils.todayKey(now)
+            val effectiveDueDate = if (isInstallment && remainingAmount > 0.0) {
+                if (dueDateMillis > now) dueDateMillis else TimeUtils.defaultDueDateMillis(now)
+            } else {
+                0L
+            }
+
+            val safeCount = if (isInstallment && remainingAmount > 0.0) installmentCount.coerceIn(1, 12) else 1
+            val schedules = buildInstallmentSchedules(
+                totalRemaining = remainingAmount,
+                count = safeCount,
+                nowMillis = now,
+                finalDueDateMillis = effectiveDueDate,
+                currency = currency
+            )
+
+            // Reward Loyalty Points whenever customer buys CASH
+            val loyaltyAward = if (saleType == SaleType.CASH) 10 else 0
+
+            val sale = SaleEntity(
+                customerId = customer.id,
+                productId = freshProduct.id,
+                customerName = customer.name,
+                productName = freshProduct.name,
+                customerSource = customer.source,
+                type = saleType,
+                quantity = quantity,
+                totalPrice = totalPrice,
+                profitAmount = profitAmount,
+                currency = currency,
+                paidAmount = paidAmount,
+                remainingAmount = remainingAmount,
+                dueDate = effectiveDueDate,
+                signaturePath = signaturePath,
+                isGiveawayEntry = isGiveawayEntry,
+                installmentCount = safeCount,
+                isCancelled = false,
+                createdAt = now,
+                dayKey = dayKey,
+                isSynced = false
+            )
+
+            val insertedId = localDb.saleDao().recordSaleFullAtomic(
+                sale = sale,
+                productDao = localDb.productDao(),
+                paymentDao = localDb.paymentDao(),
+                customerDao = localDb.customerDao(),
+                stockMovementDao = localDb.stockMovementDao(),
+                scheduleDao = localDb.installmentScheduleDao(),
+                transactionDao = localDb.transactionDao(),
+                loyaltyPointsAwarded = loyaltyAward,
+                dayKey = dayKey,
+                schedules = schedules
+            )
+
+            Result.success(sale.copy(id = insertedId))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun buildInstallmentSchedules(
+        totalRemaining: Double,
+        count: Int,
+        nowMillis: Long,
+        finalDueDateMillis: Long,
+        currency: String
+    ): List<InstallmentScheduleEntity> {
+        if (totalRemaining <= 0.0 || count <= 0) return emptyList()
+        val span = (finalDueDateMillis - nowMillis).coerceAtLeast(TimeUtils.MILLIS_PER_DAY * count)
+        val stepMillis = span / count
+        val each = (totalRemaining / count)
+        var allocated = 0.0
+        return (1..count).map { index ->
+            val due = if (index == count) finalDueDateMillis else (nowMillis + stepMillis * index)
+            val amount = if (index == count) (totalRemaining - allocated).coerceAtLeast(0.0) else each
+            allocated += amount
+            InstallmentScheduleEntity(
+                saleId = 0L,
+                installmentNumber = index,
+                dueDate = due,
+                amountDue = amount,
+                amountPaid = 0.0,
+                currency = currency,
+                status = "PENDING",
+                paidAt = 0L,
+                isSynced = false
+            )
+        }
+    }
+
+    suspend fun receiveInstallmentPayment(
+        sale: SaleEntity,
+        amount: Double,
+        paymentChannel: PaymentChannel = if (sale.currency == CurrencyCode.USD) PaymentChannel.CASH_USD else PaymentChannel.CASH_CDF
+    ): Result<InstallmentPaymentOutcome> {
+        return try {
+            val freshSale = localDb.saleDao().getById(sale.id) ?: sale
+            require(freshSale.currency == CurrencyCode.USD || freshSale.currency == CurrencyCode.CDF) {
+                "Devise de vente invalide : encaissement refusé"
+            }
+            require(paymentChannel != PaymentChannel.CASH_USD || freshSale.currency == CurrencyCode.USD) {
+                "Le canal de paiement USD ne correspond pas à la devise de la vente"
+            }
+            require(paymentChannel != PaymentChannel.CASH_CDF || freshSale.currency == CurrencyCode.CDF) {
+                "Le canal de paiement CDF ne correspond pas à la devise de la vente"
+            }
+            require(!freshSale.isCancelled) { "Vente annulée : encaissement refusé" }
+            require(freshSale.remainingAmount > 0.001) { "Cette vente est déjà entièrement soldée" }
+            require(amount > 0.0) { "Le montant encaissé doit être positif" }
+            require(amount <= freshSale.remainingAmount + 0.001) {
+                "Surpaiement refusé : le montant dépasse le solde restant"
+            }
+
+            val now = TimeUtils.nowMillis()
+            val dayKey = TimeUtils.todayKey(now)
+
+            val creditedToBalance = amount.coerceAtMost(freshSale.remainingAmount)
+            val earlyBird = TimeUtils.isEarlyBirdEligible(now, freshSale.dueDate)
+            val discount = if (earlyBird) creditedToBalance * 0.05 else 0.0
+            val netCashPaid = (creditedToBalance - discount).coerceAtLeast(0.0)
+
+            val newRemaining = (freshSale.remainingAmount - creditedToBalance).let { if (it < 0.005) 0.0 else it }
+            val newPaid = (freshSale.totalPrice - newRemaining).coerceAtLeast(freshSale.paidAmount)
+
+            val updatedSale = freshSale.copy(
+                paidAmount = newPaid,
+                remainingAmount = newRemaining,
+                isSynced = false
+            )
+            val payment = PaymentEntity(
+                saleId = freshSale.id,
+                customerName = freshSale.customerName,
+                amount = netCashPaid,
+                discountApplied = discount,
+                currency = freshSale.currency,
+                paymentDate = now,
+                dayKey = dayKey,
+                isSynced = false
+            )
+            val pointsAwarded = if (earlyBird) 15 else 0
+
+            val finalPayment = localDb.saleDao().receiveInstallmentPaymentAtomic(
+                saleId = freshSale.id,
+                expectedSale = freshSale,
+                updatedSale = updatedSale,
+                payment = payment,
+                paymentChannel = paymentChannel,
+                loyaltyPointsAwarded = pointsAwarded,
+                nowMillis = now,
+                creditedToBalance = creditedToBalance,
+                paymentDao = localDb.paymentDao(),
+                transactionDao = localDb.transactionDao(),
+                customerDao = localDb.customerDao(),
+                scheduleDao = localDb.installmentScheduleDao()
+            )
+
+            Result.success(
+                InstallmentPaymentOutcome(
+                    updatedSale = updatedSale,
+                    netCashPaid = netCashPaid,
+                    discountApplied = discount,
+                    earlyBirdApplied = earlyBird,
+                    loyaltyPointsAwarded = pointsAwarded,
+                    createdPayment = finalPayment
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun cancelSaleWithRestock(
+        saleId: Long,
+        reason: String,
+        actorName: String = "Propriétaire"
+    ): Result<SaleEntity> {
+        return try {
+            require(reason.trim().length >= 3) { "Motif d'annulation requis (min 3 caractères)" }
+            val now = TimeUtils.nowMillis()
+            val cancelled = localDb.saleDao().cancelSaleWithRestockAtomic(
+                saleId = saleId,
+                reason = reason,
+                actorName = actorName,
+                nowMillis = now,
+                dayKey = TimeUtils.todayKey(now),
+                productDao = localDb.productDao(),
+                stockMovementDao = localDb.stockMovementDao(),
+                scheduleDao = localDb.installmentScheduleDao(),
+                expenseDao = localDb.expenseDao(),
+                transactionDao = localDb.transactionDao(),
+                chatDao = localDb.chatDao()
+            )
+            Result.success(cancelled)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addExpense(
+        title: String,
+        amount: Double,
+        currency: String,
+        category: String = ExpenseCategory.OTHER,
+        responsibleName: String = "",
+        note: String = "",
+        receiptUri: String = ""
+    ) {
+        require(amount > 0.0) { "Expense amount must be positive" }
+        val now = TimeUtils.nowMillis()
+        localDb.expenseDao().recordExpenseAtomic(
+            expense = ExpenseEntity(
+                title = title.trim(),
+                amount = amount,
+                currency = currency,
+                expenseDate = now,
+                dayKey = TimeUtils.todayKey(now),
+                category = category.ifBlank { ExpenseCategory.OTHER },
+                responsibleName = responsibleName.trim(),
+                note = note.trim(),
+                receiptUri = receiptUri.trim(),
+                isSynced = false
+            ),
+            transactionDao = localDb.transactionDao()
+        )
+    }
+
+    suspend fun recordCurrencyExchange(
+        fromCurrency: String,
+        fromAmount: Double,
+        rate: Double,
+        actorName: String = "Caissier",
+        note: String = ""
+    ): Result<CurrencyExchangeEntity> {
+        return try {
+            require(fromCurrency == CurrencyCode.USD || fromCurrency == CurrencyCode.CDF) { "Devise source invalide" }
+            require(fromAmount > 0.0) { "Montant source invalide" }
+            require(rate > 0.0) { "Taux de change invalide" }
+
+            val toCurrency = if (fromCurrency == CurrencyCode.USD) CurrencyCode.CDF else CurrencyCode.USD
+            val toAmount = if (fromCurrency == CurrencyCode.USD) fromAmount * rate else fromAmount / rate
+            val now = TimeUtils.nowMillis()
+            val entity = CurrencyExchangeEntity(
+                fromCurrency = fromCurrency,
+                fromAmount = fromAmount,
+                rate = rate,
+                toCurrency = toCurrency,
+                toAmount = toAmount,
+                actorName = actorName.ifBlank { "Caissier" },
+                note = note.trim(),
+                createdAt = now,
+                dayKey = TimeUtils.todayKey(now),
+                isSynced = false
+            )
+            val id = localDb.currencyExchangeDao().recordExchangeAtomic(entity, localDb.transactionDao())
+            Result.success(entity.copy(id = id))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordPaymentAuditCancellation(
+        paymentId: Long,
+        reason: String,
+        actorName: String = "Admin / Caissier"
+    ): Result<Unit> {
+        return try {
+            val now = TimeUtils.nowMillis()
+            localDb.chatDao().insert(
+                ChatEntity(
+                    remoteId = "audit_cancel_${paymentId}_$now",
+                    senderRole = "OWNER",
+                    senderName = actorName,
+                    text = "[AUDIT FISCAL] Annulation documentée du reçu #REC-$paymentId. Motif: $reason. Heure: ${TimeUtils.formatDateTime(now)}",
+                    createdAt = now,
+                    isSynced = false
+                )
+            )
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getCustomerById(id: Long): CustomerEntity? = localDb.customerDao().getById(id)
+
+    suspend fun getTodayContextForAi(): TodayBusinessSnapshot {
+        val today = TimeUtils.todayKey()
+        val sales = localDb.saleDao().getByDay(today).filter { !it.isCancelled }
+        val payments = localDb.paymentDao().getByDay(today)
+        val expenses = localDb.expenseDao().getByDay(today)
+
+        val usdSales = sales.filter { it.currency == CurrencyCode.USD }
+        val cdfSales = sales.filter { it.currency == CurrencyCode.CDF }
+        val usdCollections = payments.filter { it.currency == CurrencyCode.USD }.sumOf { it.amount }
+        val cdfCollections = payments.filter { it.currency == CurrencyCode.CDF }.sumOf { it.amount }
+        val usdExpenses = expenses.filter { it.currency == CurrencyCode.USD }.sumOf { it.amount }
+        val cdfExpenses = expenses.filter { it.currency == CurrencyCode.CDF }.sumOf { it.amount }
+
+        return TodayBusinessSnapshot(
+            dayKey = today,
+            salesUsdTotal = usdSales.sumOf { it.totalPrice },
+            salesUsdProfit = usdSales.sumOf { it.profitAmount },
+            collectionsUsdTotal = usdCollections,
+            expensesUsdTotal = usdExpenses,
+            salesCdfTotal = cdfSales.sumOf { it.totalPrice },
+            salesCdfProfit = cdfSales.sumOf { it.profitAmount },
+            collectionsCdfTotal = cdfCollections,
+            expensesCdfTotal = cdfExpenses
+        )
+    }
+
+    suspend fun seedKolweziSampleData() {
+        val now = TimeUtils.nowMillis()
+        val today = TimeUtils.todayKey(now)
+        val dueSoonEarlyBird = TimeUtils.defaultDueDateMillis(now, daysAhead = 14)
+
+        val c1 = localDb.customerDao().insert(
+            CustomerEntity(
+                name = "Dépôt Mwamba",
+                phone = "+243 992 120 772",
+                address = "Manika, Kolwezi",
+                zone = "Manika",
+                gpsLat = -10.7235,
+                gpsLng = 25.4920,
+                source = CustomerSource.WHATSAPP,
+                loyaltyPoints = 40,
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+        val c2 = localDb.customerDao().insert(
+            CustomerEntity(
+                name = "Quincaillerie Dilala",
+                phone = "+243 970 903 085",
+                address = "Dilala, Kolwezi",
+                zone = "Dilala",
+                gpsLat = -10.7112,
+                gpsLng = 25.4615,
+                source = CustomerSource.FACEBOOK,
+                loyaltyPoints = 25,
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+        localDb.customerDao().insert(
+            CustomerEntity(
+                name = "Marché Musompo",
+                phone = "+243 994 128 810",
+                address = "Musompo, Kolwezi",
+                zone = "Musompo",
+                gpsLat = -10.7310,
+                gpsLng = 25.4480,
+                source = CustomerSource.TIKTOK,
+                loyaltyPoints = 10,
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+        localDb.customerDao().insert(
+            CustomerEntity(
+                name = "Entrepôt Tenke-Route (Radar)",
+                phone = "+243 991 550 321",
+                address = "Axe Lualaba (> 18 km)",
+                zone = "Axe Lualaba",
+                gpsLat = -10.5850,
+                gpsLng = 25.5650,
+                source = CustomerSource.REFERRAL,
+                loyaltyPoints = 55,
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+
+        val p1 = localDb.productDao().insert(
+            ProductEntity(
+                name = "Mixeur Électrique Pro 2L",
+                sku = "KN-MIX-2L",
+                category = ProductCategory.CUISINE,
+                costUsd = 28.0,
+                costCdf = 79000.0,
+                priceUsd = 45.0,
+                priceCdf = 128000.0,
+                installmentPriceUsd = 48.0,
+                installmentPriceCdf = 136000.0,
+                stockQuantity = 3,
+                minStockThreshold = 5,
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+        val p2 = localDb.productDao().insert(
+            ProductEntity(
+                name = "Coffret Soin & Lissage Beauté",
+                sku = "KN-SOIN-02",
+                category = ProductCategory.BEAUTE,
+                costUsd = 18.0,
+                costCdf = 51000.0,
+                priceUsd = 30.0,
+                priceCdf = 85000.0,
+                installmentPriceUsd = 32.0,
+                installmentPriceCdf = 91000.0,
+                stockQuantity = 16,
+                minStockThreshold = 5,
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+        localDb.productDao().insert(
+            ProductEntity(
+                name = "Batterie Casseroles Inox 12 Pcs",
+                sku = "KN-CAS-12",
+                category = ProductCategory.CUISINE,
+                costUsd = 42.0,
+                costCdf = 119000.0,
+                priceUsd = 65.0,
+                priceCdf = 185000.0,
+                stockQuantity = 11,
+                minStockThreshold = 5,
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+        localDb.productDao().insert(
+            ProductEntity(
+                name = "Fer Vapeur & Table Maison",
+                sku = "KN-FER-04",
+                category = ProductCategory.MAISON,
+                costUsd = 22.0,
+                costCdf = 62000.0,
+                priceUsd = 35.0,
+                priceCdf = 99000.0,
+                stockQuantity = 4,
+                minStockThreshold = 5,
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+
+        localDb.saleDao().insertSale(
+            SaleEntity(
+                customerId = c1,
+                productId = p1,
+                customerName = "Dépôt Mwamba",
+                productName = "Mixeur Électrique Pro 2L",
+                customerSource = CustomerSource.WHATSAPP,
+                type = SaleType.INSTALLMENT,
+                quantity = 2,
+                totalPrice = 90.0,
+                profitAmount = 34.0,
+                currency = CurrencyCode.USD,
+                paidAmount = 30.0,
+                remainingAmount = 60.0,
+                dueDate = dueSoonEarlyBird,
+                isGiveawayEntry = true,
+                installmentCount = 3,
+                createdAt = now,
+                dayKey = today
+            )
+        )
+        localDb.saleDao().insertSale(
+            SaleEntity(
+                customerId = c2,
+                productId = p2,
+                customerName = "Boutique Dilala Beauté",
+                productName = "Coffret Soin & Lissage Beauté",
+                customerSource = CustomerSource.FACEBOOK,
+                type = SaleType.INSTALLMENT,
+                quantity = 3,
+                totalPrice = 255000.0,
+                profitAmount = 102000.0,
+                currency = CurrencyCode.CDF,
+                paidAmount = 95000.0,
+                remainingAmount = 160000.0,
+                dueDate = dueSoonEarlyBird,
+                isGiveawayEntry = false,
+                installmentCount = 3,
+                createdAt = now,
+                dayKey = today
+            )
+        )
+        localDb.paymentDao().insert(
+            PaymentEntity(
+                saleId = 1L,
+                customerName = "Dépôt Mwamba",
+                amount = 85.0,
+                discountApplied = 0.0,
+                currency = CurrencyCode.USD,
+                paymentDate = now,
+                dayKey = today
+            )
+        )
+        localDb.expenseDao().insert(
+            ExpenseEntity(
+                title = "Carburant livraison Kolwezi",
+                amount = 10.0,
+                currency = CurrencyCode.USD,
+                expenseDate = now,
+                dayKey = today,
+                category = ExpenseCategory.FUEL,
+                responsibleName = "Agent Kolwezi"
+            )
+        )
+    }
+}
+
+data class TodayBusinessSnapshot(
+    val dayKey: String,
+    val salesUsdTotal: Double,
+    val salesUsdProfit: Double,
+    val collectionsUsdTotal: Double,
+    val expensesUsdTotal: Double,
+    val salesCdfTotal: Double,
+    val salesCdfProfit: Double,
+    val collectionsCdfTotal: Double,
+    val expensesCdfTotal: Double
+)
+
