@@ -70,7 +70,7 @@ jobs:
   release-ci:
     name: Signed Release AAB & APK
     needs: debug-ci
-    if: >-
+    if: false
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
