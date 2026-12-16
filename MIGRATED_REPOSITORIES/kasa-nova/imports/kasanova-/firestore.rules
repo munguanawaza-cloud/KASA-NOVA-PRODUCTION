@@ -1,0 +1,163 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function getUserShopId() {
+      return request.auth.token.shopId;
+    }
+    
+    function getUserRole() {
+      return request.auth.token.role;
+    }
+    
+    function isOwner(shopId) {
+      return isAuthenticated() && getUserShopId() == shopId && getUserRole() == 'owner';
+    }
+    
+    function isAgent(shopId) {
+      return isAuthenticated() && getUserShopId() == shopId && getUserRole() == 'agent';
+    }
+
+    function isShopMember(shopId) {
+      return isAuthenticated() && getUserShopId() == shopId && (getUserRole() == 'owner' || getUserRole() == 'agent');
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    match /shops/{shopId} {
+      allow read: if isShopMember(shopId);
+      allow write: if isOwner(shopId);
+
+      // Explicit block for users: readable only by that user, role fields never client-writable
+      match /users/{uid} {
+        allow read: if isAuthenticated() && request.auth.uid == uid;
+        allow write: if false; // Role and custom claims are assigned only via Admin SDK / Cloud Functions
+      }
+
+      // Explicit block for customers
+      match /customers/{customerId} {
+        allow read: if isShopMember(shopId);
+        allow create: if isShopMember(shopId)
+          && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 120
+          && (!('phone' in request.resource.data) || (request.resource.data.phone is string && request.resource.data.phone.size() <= 40))
+          && (!('address' in request.resource.data) || (request.resource.data.address is string && request.resource.data.address.size() <= 200))
+          && (!('source' in request.resource.data) || (request.resource.data.source is string && request.resource.data.source.size() <= 50));
+        allow update: if isOwner(shopId)
+          && request.resource.data.name is string && request.resource.data.name.size() <= 120;
+        allow delete: if isOwner(shopId);
+      }
+
+      // Sales: agent reads only own docs; owner reads all; create requires userId == request.auth.uid, amount number > 0, currency in ["USD","CDF"], hasOnly
+      match /sales/{saleId} {
+        allow read: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid);
+        allow create: if isShopMember(shopId) 
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.amount is number
+          && request.resource.data.amount > 0
+          && request.resource.data.currency in ['USD', 'CDF']
+          && request.resource.data.keys().hasAll(['userId', 'amount', 'currency'])
+          && request.resource.data.keys().hasOnly([
+            'userId', 'amount', 'currency', 'localId', 'customerId', 'productId',
+            'customerName', 'productName', 'customerSource', 'type', 'quantity',
+            'totalPrice', 'profitAmount', 'paidAmount', 'remainingAmount', 'dueDate',
+            'signaturePath', 'isGiveawayEntry', 'dayKey', 'createdAt', 'updatedAt'
+          ])
+          && (!('customerName' in request.resource.data) || (request.resource.data.customerName is string && request.resource.data.customerName.size() <= 120))
+          && (!('productName' in request.resource.data) || (request.resource.data.productName is string && request.resource.data.productName.size() <= 120))
+          && (!('type' in request.resource.data) || (request.resource.data.type in ['CASH', 'INSTALLMENT', 'PROMISE']))
+          && (!('signaturePath' in request.resource.data) || (request.resource.data.signaturePath is string && request.resource.data.signaturePath.size() <= 300));
+        allow update, delete: if isOwner(shopId);
+      }
+
+      match /products/{productId} {
+        allow read: if isShopMember(shopId);
+        allow create, update: if isOwner(shopId)
+          && request.resource.data.name is string && request.resource.data.name.size() <= 120;
+        allow delete: if isOwner(shopId);
+      }
+
+      // Expenses: agent reads only own docs; owner reads all; create requires userId == request.auth.uid, amount number > 0, currency in ["USD","CDF"], hasOnly
+      match /expenses/{expenseId} {
+        allow read: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid);
+        allow create: if isShopMember(shopId) 
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.amount is number
+          && request.resource.data.amount > 0
+          && request.resource.data.currency in ['USD', 'CDF']
+          && request.resource.data.keys().hasAll(['userId', 'amount', 'currency'])
+          && request.resource.data.keys().hasOnly(['userId', 'amount', 'currency', 'localId', 'title', 'dayKey', 'createdAt', 'updatedAt'])
+          && (!('title' in request.resource.data) || (request.resource.data.title is string && request.resource.data.title.size() <= 200));
+        allow update, delete: if isOwner(shopId);
+      }
+
+      // Installments: agents read/create/update only docs where userId == request.auth.uid, never delete; owner full access
+      match /installments/{installmentId} {
+        allow read: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid);
+        allow create: if isShopMember(shopId) 
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.amount is number
+          && request.resource.data.amount > 0
+          && (!('currency' in request.resource.data) || request.resource.data.currency in ['USD', 'CDF']);
+        allow update: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid);
+        allow delete: if isOwner(shopId); // Agents NEVER delete installments
+      }
+
+      // Installment schedules (Plan de Versement): user-scoped create/update, owner full access
+      match /installment_schedules/{scheduleId} {
+        allow read: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid);
+        allow create: if isShopMember(shopId)
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.amount is number
+          && request.resource.data.amount > 0
+          && request.resource.data.installmentNumber is int
+          && request.resource.data.installmentNumber >= 1
+          && request.resource.data.installmentNumber <= 24
+          && (!('currency' in request.resource.data) || request.resource.data.currency in ['USD', 'CDF'])
+          && (!('notes' in request.resource.data) || (request.resource.data.notes is string && request.resource.data.notes.size() <= 200));
+        allow update: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid);
+        allow delete: if isOwner(shopId);
+      }
+
+      // Leads: agents read/create/update only docs where userId == request.auth.uid, never delete; owner full access
+      match /leads/{leadId} {
+        allow read: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid);
+        allow create: if isShopMember(shopId)
+          && request.resource.data.userId == request.auth.uid
+          && (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() <= 120))
+          && (!('phone' in request.resource.data) || (request.resource.data.phone is string && request.resource.data.phone.size() <= 40));
+        allow update: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid);
+        allow delete: if isOwner(shopId);
+      }
+
+      match /chat_messages/{messageId} {
+        allow read: if isShopMember(shopId);
+        allow create: if isShopMember(shopId)
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.text is string && request.resource.data.text.size() <= 1000;
+        allow update, delete: if isOwner(shopId);
+      }
+
+      // Cash drops: read only for the shop owner, or the agent whose uid == resource.data.userId; write: false
+      match /cash_drops/{dropId} {
+        allow read: if isOwner(shopId) || (isAgent(shopId) && resource.data.userId == request.auth.uid);
+        allow write: if false; // All creation and confirmation handled via Cloud Functions
+      }
+
+      // Cash drop secrets: no client access
+      match /cash_drop_secrets/{secretId} {
+        allow read, write: if false; // No client access to secrets
+      }
+
+      // Audit logs: owner read only, no client write
+      match /audit_logs/{logId} {
+        allow read: if isOwner(shopId);
+        allow write: if false; // Cloud Functions only
+      }
+    }
+  }
+}

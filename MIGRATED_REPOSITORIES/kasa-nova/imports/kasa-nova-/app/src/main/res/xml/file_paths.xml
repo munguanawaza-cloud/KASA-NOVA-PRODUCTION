@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="invoices_cache" path="invoices/" />
+    <files-path name="invoices_files" path="invoices/" />
+    <cache-path name="db_exports_cache" path="exports/" />
+    <files-path name="db_exports_files" path="exports/" />
+    <cache-path name="images" path="images/" />
+</paths>
