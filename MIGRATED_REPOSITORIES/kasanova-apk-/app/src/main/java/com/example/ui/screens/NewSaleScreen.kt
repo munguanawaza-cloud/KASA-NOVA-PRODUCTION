@@ -1,0 +1,799 @@
+package com.example.ui.screens
+
+import android.graphics.Bitmap
+import android.graphics.Paint as AndroidPaint
+import android.graphics.Path as AndroidPath
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ArrowDropUp
+import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.data.local.CurrencyCode
+import com.example.data.local.CustomerEntity
+import com.example.data.local.CustomerSource
+import com.example.data.local.ProductEntity
+import com.example.data.local.SaleEntity
+import com.example.data.local.SaleType
+import com.example.scan.ProductRef
+import com.example.scan.ScanReportScreen
+import com.example.ui.KasaUiState
+import com.example.ui.LocalKasaStrings
+import com.example.ui.theme.OverdueCrimson
+import com.example.ui.theme.SovereignGold
+import com.example.ui.theme.UsdEmerald
+import com.example.utils.PdfGenerator
+import kotlinx.coroutines.launch
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.math.roundToInt
+
+@Composable
+fun NewSaleScreen(
+    state: KasaUiState,
+    onCreateSale: (
+        customer: CustomerEntity,
+        product: ProductEntity,
+        quantity: Int,
+        saleType: String,
+        currency: String,
+        paidAmountInput: Double,
+        dueDaysAhead: Int,
+        signaturePath: String,
+        isGiveawayEntry: Boolean,
+        installmentMonths: Int,
+        marketingSource: String,
+        onSuccess: (SaleEntity) -> Unit,
+        onError: (String) -> Unit
+    ) -> Unit,
+    onNavigateScanReport: () -> Unit = {}
+) {
+    val strings = LocalKasaStrings.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var selectedCustomerId by remember { mutableStateOf<Long?>(null) }
+    var selectedProductId by remember { mutableStateOf<Long?>(null) }
+    val selectedCustomer = remember(state.customers, selectedCustomerId) {
+        state.customers.find { it.id == selectedCustomerId } ?: state.customers.firstOrNull()
+    }
+    val selectedProduct = remember(state.products, selectedProductId) {
+        state.products.find { it.id == selectedProductId } ?: state.products.firstOrNull()
+    }
+
+    var quantity by remember { mutableIntStateOf(1) }
+    var saleType by remember { mutableStateOf(SaleType.CASH) }
+    var currency by remember { mutableStateOf(CurrencyCode.USD) }
+    var paidInputText by remember { mutableStateOf("0") }
+    var monthsText by remember { mutableStateOf("3") }
+    var marketingSource by remember { mutableStateOf(CustomerSource.DIRECT) }
+    var signaturePath by remember { mutableStateOf("") }
+    var showSignatureDialog by remember { mutableStateOf(false) }
+    var showScanDialog by remember { mutableStateOf(false) }
+    var isGiveawayEntry by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var lastCreatedSale by remember { mutableStateOf(state.lastCreatedSale) }
+
+    val unitPrice = selectedProduct?.unitPrice(currency) ?: 0.0
+    val unitCost = selectedProduct?.unitCost(currency) ?: 0.0
+    val total = unitPrice * quantity
+    val profit = (unitPrice - unitCost) * quantity
+    val paidAmount = if (saleType == SaleType.CASH) {
+        total
+    } else {
+        (paidInputText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, total)
+    }
+    val remaining = (total - paidAmount).coerceAtLeast(0.0)
+    val stockInsufficient = selectedProduct != null && selectedProduct!!.stockQuantity < quantity
+    val negativeProfit = selectedProduct != null && profit < 0.0
+    val canSubmit = selectedCustomer != null && selectedProduct != null && !stockInsufficient && !negativeProfit
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = strings.newSaleTitle,
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = SovereignGold,
+                    fontWeight = FontWeight.Bold
+                )
+                Button(
+                    onClick = { showScanDialog = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = SovereignGold),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_scan_report_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DocumentScanner,
+                        contentDescription = "تصوير تقرير"
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isArabic) "تصوير تقرير" else "تصوير تقرير · Scan",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        // Customer Dropdown
+        item {
+            val customerOptions = remember(state.customers) {
+                state.customers.map { "${it.name} (${it.source})" }
+            }
+            val selectedCustomerLabel = selectedCustomer?.let { "${it.name} (${it.source})" } ?: strings.selectCustomer
+            CustomDropdown(
+                label = strings.selectCustomer,
+                options = customerOptions,
+                selected = selectedCustomerLabel,
+                onSelected = { chosen ->
+                    val idx = customerOptions.indexOf(chosen)
+                    if (idx >= 0) {
+                        selectedCustomerId = state.customers[idx].id
+                    }
+                },
+                anchorTestTag = "sale_customer_dropdown"
+            )
+        }
+
+        // Product Dropdown
+        item {
+            val productOptions = remember(state.products) {
+                state.products.map { "${it.name} · ${it.category} (Stock: ${it.stockQuantity})" }
+            }
+            val selectedProductLabel = selectedProduct?.let {
+                "${it.name} · ${it.category} (Stock: ${it.stockQuantity})"
+            } ?: strings.selectProduct
+            CustomDropdown(
+                label = strings.selectProduct,
+                options = productOptions,
+                selected = selectedProductLabel,
+                onSelected = { chosen ->
+                    val idx = productOptions.indexOf(chosen)
+                    if (idx >= 0) {
+                        selectedProductId = state.products[idx].id
+                    }
+                },
+                anchorTestTag = "sale_product_dropdown"
+            )
+        }
+
+        // Marketing Source Dropdown (Facebook, TikTok, WhatsApp, Direct)
+        item {
+            val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+            CustomDropdown(
+                label = if (isArabic) "مصدر التسويق (Marketing Source)" else "Source Marketing",
+                options = CustomerSource.MARKETING_SOURCES,
+                selected = marketingSource,
+                onSelected = { marketingSource = it },
+                anchorTestTag = "sale_marketing_source_dropdown"
+            )
+        }
+
+        // Quantity Stepper & Currency Radio
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(strings.quantity, style = MaterialTheme.typography.titleMedium)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { if (quantity > 1) quantity-- },
+                                modifier = Modifier.testTag("qty_minus_button")
+                            ) {
+                                Icon(Icons.Filled.Remove, contentDescription = "Decrease quantity")
+                            }
+                            Text(
+                                text = "$quantity",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = SovereignGold,
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            )
+                            IconButton(
+                                onClick = { quantity++ },
+                                modifier = Modifier.testTag("qty_plus_button")
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = "Increase quantity")
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        listOf(CurrencyCode.USD, CurrencyCode.CDF).forEach { code ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { currency = code }
+                                    .testTag("currency_radio_$code")
+                            ) {
+                                RadioButton(selected = currency == code, onClick = { currency = code })
+                                CurrencyBadge(code)
+                            }
+                        }
+                    }
+
+                    val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { saleType = SaleType.CASH }
+                                .testTag("sale_type_cash_radio")
+                        ) {
+                            RadioButton(selected = saleType == SaleType.CASH, onClick = { saleType = SaleType.CASH })
+                            Text(
+                                text = if (isArabic) "Comptant (كاش)" else "Comptant",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { saleType = SaleType.INSTALLMENT }
+                                .testTag("sale_type_installment_radio")
+                        ) {
+                            RadioButton(
+                                selected = saleType == SaleType.INSTALLMENT,
+                                onClick = { saleType = SaleType.INSTALLMENT }
+                            )
+                            Text(
+                                text = if (isArabic) "Plan de Versement (تقسيط)" else "Plan de Versement",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    if (saleType == SaleType.INSTALLMENT) {
+                        val monthsCount = (monthsText.toIntOrNull() ?: 3).coerceIn(1, 24)
+                        val monthlyPayment = remaining / monthsCount
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = paidInputText,
+                                onValueChange = { paidInputText = it },
+                                label = {
+                                    Text(if (isArabic) "المقدم / Acompte ($currency)" else "Acompte ($currency)")
+                                },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("initial_paid_input")
+                            )
+                            OutlinedTextField(
+                                value = monthsText,
+                                onValueChange = { monthsText = it },
+                                label = {
+                                    Text(if (isArabic) "عدد الأشهر / Mois" else "Nombre de mois")
+                                },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("installment_months_input")
+                            )
+                        }
+                        if (remaining > 0.0) {
+                            Text(
+                                text = if (isArabic) {
+                                    "القسط الشهري: ${formatCurrency(monthlyPayment, currency)} × $monthsCount شهر"
+                                } else {
+                                    "Mensualité : ${formatCurrency(monthlyPayment, currency)} × $monthsCount mois"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SovereignGold,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Auto-Calculated Summary & Guard Warnings
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(strings.autoTotal)
+                        Text(
+                            text = formatCurrency(total, currency),
+                            color = SovereignGold,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(strings.autoProfit)
+                        Text(
+                            text = formatCurrency(profit, currency),
+                            color = if (negativeProfit) OverdueCrimson else UsdEmerald,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(strings.remainingBalance)
+                        Text(
+                            text = formatCurrency(remaining, currency),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    if (negativeProfit) {
+                        Text(
+                            text = strings.errorNegativeProfit,
+                            color = OverdueCrimson,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (stockInsufficient) {
+                        Text(
+                            text = strings.errorInsufficientStock,
+                            color = OverdueCrimson,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        // Digital Signature Pad Button & V5 Giveaway Checkbox
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(strings.signatureLabel, style = MaterialTheme.typography.titleMedium)
+                            if (signaturePath.isNotBlank()) {
+                                Text(
+                                    text = strings.signatureSaved,
+                                    color = UsdEmerald,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { showSignatureDialog = true },
+                            modifier = Modifier.testTag("open_signature_pad_button")
+                        ) {
+                            Icon(Icons.Filled.Draw, contentDescription = strings.openSignaturePad)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(strings.openSignaturePad)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { isGiveawayEntry = !isGiveawayEntry }
+                            .testTag("giveaway_checkbox_row"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = isGiveawayEntry,
+                            onCheckedChange = { isGiveawayEntry = it },
+                            modifier = Modifier.testTag("giveaway_checkbox")
+                        )
+                        Text(
+                            text = strings.giveawayCheckbox,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SovereignGold
+                        )
+                    }
+                }
+            }
+        }
+
+        if (errorMessage != null) {
+            item {
+                Text(
+                    text = errorMessage ?: "",
+                    color = OverdueCrimson,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // Submit Sale + Share PDF Buttons
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = {
+                        val cust = selectedCustomer
+                        val prod = selectedProduct
+                        if (cust == null || prod == null) {
+                            errorMessage = strings.errorSelectCustomerProduct
+                            return@Button
+                        }
+                        errorMessage = null
+                        val months = (monthsText.toIntOrNull() ?: 3).coerceIn(1, 24)
+                        val dueDays = months * 30
+                        onCreateSale(
+                            cust,
+                            prod,
+                            quantity,
+                            saleType,
+                            currency,
+                            paidAmount,
+                            dueDays,
+                            signaturePath,
+                            isGiveawayEntry,
+                            months,
+                            marketingSource,
+                            { created ->
+                                lastCreatedSale = created
+                            },
+                            { err ->
+                                errorMessage = err
+                            }
+                        )
+                    },
+                    enabled = canSubmit,
+                    colors = ButtonDefaults.buttonColors(containerColor = SovereignGold),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp)
+                        .testTag("confirm_sale_button")
+                ) {
+                    Text(strings.confirmSale, fontWeight = FontWeight.Bold)
+                }
+
+                if (lastCreatedSale != null) {
+                    val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+                    OutlinedButton(
+                        onClick = {
+                            val sale = lastCreatedSale ?: return@OutlinedButton
+                            scope.launch {
+                                runCatching {
+                                    val cust = state.customers.find { it.id == sale.customerId }
+                                    val months = (monthsText.toIntOrNull() ?: 3).coerceIn(1, 24)
+                                    val uri = PdfGenerator.generateSaleInvoicePdf(context, sale, cust, months)
+                                    context.startActivity(PdfGenerator.buildSharePdfIntent(context, uri))
+                                }.onFailure { err ->
+                                    errorMessage = err.localizedMessage ?: "PDF unavailable"
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .height(52.dp)
+                            .testTag("sale_pdf_button")
+                    ) {
+                        Icon(Icons.Filled.PictureAsPdf, contentDescription = strings.generatePdf)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (isArabic) "مشاركة الفاتورة PDF" else "Partager PDF")
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSignatureDialog) {
+        SignaturePadDialog(
+            onDismiss = { showSignatureDialog = false },
+            onSaveBitmap = { bitmap ->
+                val sigDir = File(context.filesDir, "signatures").apply { mkdirs() }
+                val sigFile = File(sigDir, "sig_${System.currentTimeMillis()}.png")
+                FileOutputStream(sigFile).use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+                signaturePath = sigFile.absolutePath
+                showSignatureDialog = false
+            }
+        )
+    }
+
+    if (showScanDialog) {
+        val dbProducts = remember(state.products) {
+            state.products.map { ProductRef(it.id, it.name) }
+        }
+        Dialog(
+            onDismissRequest = { showScanDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(modifier = Modifier.fillMaxSize()) {
+                ScanReportScreen(
+                    products = dbProducts,
+                    onConfirm = { lines ->
+                        val cust = selectedCustomer ?: state.customers.firstOrNull()
+                        if (cust == null) {
+                            errorMessage = strings.errorSelectCustomerProduct
+                            showScanDialog = false
+                            return@ScanReportScreen
+                        }
+                        errorMessage = null
+                        val months = (monthsText.toIntOrNull() ?: 3).coerceIn(1, 24)
+                        val dueDays = months * 30
+                        val failures = mutableListOf<String>()
+                        lines.forEach { line ->
+                            val prod = state.products.find { it.id == line.productId }
+                            if (prod != null) {
+                                val qtyInt = line.qty.roundToInt().coerceAtLeast(1)
+                                val effectiveProd = if (line.price > 0.0) {
+                                    if (currency == CurrencyCode.USD) prod.copy(priceUsd = line.price)
+                                    else prod.copy(priceCdf = line.price)
+                                } else {
+                                    prod
+                                }
+                                val lineTotal = effectiveProd.unitPrice(currency) * qtyInt
+                                val linePaid = if (saleType == SaleType.CASH) {
+                                    lineTotal
+                                } else {
+                                    (paidInputText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, lineTotal)
+                                }
+                                onCreateSale(
+                                    cust,
+                                    effectiveProd,
+                                    qtyInt,
+                                    saleType,
+                                    currency,
+                                    linePaid,
+                                    dueDays,
+                                    signaturePath,
+                                    isGiveawayEntry,
+                                    months,
+                                    marketingSource,
+                                    { created ->
+                                        lastCreatedSale = created
+                                    },
+                                    { err ->
+                                        failures += "${prod.name}: $err"
+                                        errorMessage = failures.joinToString(" · ")
+                                    }
+                                )
+                            }
+                        }
+                        showScanDialog = false
+                    },
+                    onBack = { showScanDialog = false }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun CustomDropdown(
+    label: String, options: List<String>, selected: String, onSelected: (String) -> Unit,
+    modifier: Modifier = Modifier, anchorTestTag: String? = null
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = selected, onValueChange = {}, readOnly = true, label = { Text(label) },
+            trailingIcon = { Icon(if (expanded) Icons.Filled.ArrowDropUp else Icons.Filled.ArrowDropDown, contentDescription = null) },
+            modifier = Modifier.fillMaxWidth().let { if (anchorTestTag != null) it.testTag(anchorTestTag) else it }
+        )
+        Box(modifier = Modifier.matchParentSize().clickable { expanded = !expanded })
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEachIndexed { index, option ->
+                DropdownMenuItem(
+                    text = { Text(option) }, onClick = { onSelected(option); expanded = false },
+                    modifier = if (anchorTestTag != null) Modifier.testTag("${anchorTestTag}_item_$index") else Modifier
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SignaturePadDialog(
+    onDismiss: () -> Unit,
+    onSaveBitmap: (Bitmap) -> Unit
+) {
+    val strings = LocalKasaStrings.current
+    val strokes = remember { mutableStateListOf<List<Offset>>() }
+    var currentStroke by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var canvasSize by remember { mutableStateOf(IntSize(600, 300)) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(strings.signatureLabel) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White)
+                        .border(1.5.dp, SovereignGold, RoundedCornerShape(12.dp))
+                        .onSizeChanged { canvasSize = it }
+                        .pointerInput(Unit) {
+                            detectDragGestures(
+                                onDragStart = { offset ->
+                                    currentStroke = listOf(offset)
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    currentStroke = currentStroke + change.position
+                                },
+                                onDragEnd = {
+                                    if (currentStroke.isNotEmpty()) {
+                                        strokes.add(currentStroke)
+                                        currentStroke = emptyList()
+                                    }
+                                }
+                            )
+                        }
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val all = strokes + listOf(currentStroke)
+                        all.forEach { pts ->
+                            if (pts.size > 1) {
+                                val path = Path().apply {
+                                    moveTo(pts.first().x, pts.first().y)
+                                    for (i in 1 until pts.size) {
+                                        lineTo(pts[i].x, pts[i].y)
+                                    }
+                                }
+                                drawPath(
+                                    path = path,
+                                    color = Color(0xFF0B3D2E),
+                                    style = Stroke(
+                                        width = 5f,
+                                        cap = StrokeCap.Round,
+                                        join = StrokeJoin.Round
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val w = canvasSize.width.coerceAtLeast(300)
+                    val h = canvasSize.height.coerceAtLeast(180)
+                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    val androidCanvas = android.graphics.Canvas(bmp)
+                    androidCanvas.drawColor(android.graphics.Color.WHITE)
+                    val paint = AndroidPaint().apply {
+                        color = android.graphics.Color.parseColor("#0B3D2E")
+                        strokeWidth = 6f
+                        style = AndroidPaint.Style.STROKE
+                        strokeCap = AndroidPaint.Cap.ROUND
+                        strokeJoin = AndroidPaint.Join.ROUND
+                        isAntiAlias = true
+                    }
+                    strokes.forEach { pts ->
+                        if (pts.size > 1) {
+                            val p = AndroidPath().apply {
+                                moveTo(pts.first().x, pts.first().y)
+                                for (i in 1 until pts.size) {
+                                    lineTo(pts[i].x, pts[i].y)
+                                }
+                            }
+                            androidCanvas.drawPath(p, paint)
+                        }
+                    }
+                    onSaveBitmap(bmp)
+                },
+                modifier = Modifier.testTag("save_signature_button")
+            ) {
+                Text(strings.saveSignature)
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(
+                    onClick = {
+                        strokes.clear()
+                        currentStroke = emptyList()
+                    }
+                ) {
+                    Text(strings.clearSignature)
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(strings.cancel)
+                }
+            }
+        }
+    )
+}
