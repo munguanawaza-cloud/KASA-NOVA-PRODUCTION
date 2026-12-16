@@ -1,0 +1,23 @@
+{
+  "firestore": {
+    "database": "ai-studio-android-kasaaias-f502b3ec-d875-422e-b840-3deca7513d2b",
+    "rules": "firestore.rules"
+  },
+  "functions": {
+    "source": "functions"
+  },
+  "emulators": {
+    "firestore": {
+      "port": 8080
+    },
+    "functions": {
+      "port": 5001
+    },
+    "auth": {
+      "port": 9099
+    },
+    "ui": {
+      "enabled": true
+    }
+  }
+}
